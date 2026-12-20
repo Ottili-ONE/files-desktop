@@ -14,9 +14,7 @@ jobs:
   dmg:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag }}
+      - uses: actions/checkout@v4   # main: the packaging script lives there; the program code is the tagged one
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -p ottili-files-gui -p ottili-files-cli
