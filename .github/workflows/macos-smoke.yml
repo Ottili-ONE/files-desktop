@@ -1,0 +1,30 @@
+name: macOS smoke
+on:
+  push:
+    branches: [agent/macos-smoke]
+jobs:
+  smoke:
+    runs-on: macos-latest
+    steps:
+      - name: Fetch the released app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.1.0 -R Ottili-ONE/files-desktop -p 'OttiliFiles-*.dmg' -D "$RUNNER_TEMP"
+          hdiutil attach "$RUNNER_TEMP"/OttiliFiles-*.dmg -mountpoint "$RUNNER_TEMP/mnt"
+          ls -la "$RUNNER_TEMP/mnt"
+          cp -R "$RUNNER_TEMP/mnt/Ottili Files.app" "$RUNNER_TEMP/"
+      - name: Start the binary
+        run: |
+          export RUST_BACKTRACE=full
+          set +e
+          "$RUNNER_TEMP/Ottili Files.app/Contents/MacOS/ottili-files-app" --staging > "$RUNNER_TEMP/out.txt" 2>&1 &
+          pid=$!
+          sleep 12
+          if kill -0 $pid 2>/dev/null; then echo "STILL RUNNING after 12s"; kill $pid; else wait $pid; echo "EXITED with code $?"; fi
+          echo "---- output"; cat "$RUNNER_TEMP/out.txt"
+      - name: Crash reports
+        if: always()
+        run: |
+          ls -la ~/Library/Logs/DiagnosticReports/ 2>/dev/null || true
+          for f in ~/Library/Logs/DiagnosticReports/*ottili*; do echo "=== $f"; head -c 6000 "$f"; done 2>/dev/null || true
