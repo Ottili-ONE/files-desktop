@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "agent/**"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-latest, suffix: "" }
+          - { name: Windows, os: windows-latest, suffix: ".exe" }
+          - { name: macOS, os: macos-latest, suffix: "" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libfontconfig1-dev libx11-dev libxcb1-dev libwayland-dev libgl1-mesa-dev
+      - name: Build (everything, including the headless screenshot tool)
+        run: cargo build --workspace --locked --all-targets --features ottili-files-gui/headless
+      - name: Test
+        run: cargo test --workspace --locked --features ottili-files-gui/headless
+      - name: Clippy
+        run: cargo clippy --workspace --locked --features ottili-files-gui/headless -- -D warnings
+        continue-on-error: true
+      - name: Release build
+        run: cargo build --release --locked -p ottili-files-gui -p ottili-files-cli
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: ottili-files-${{ runner.os }}
+          path: |
+            target/release/ottili-files-app${{ matrix.suffix }}
+            target/release/ottili-files${{ matrix.suffix }}
+          if-no-files-found: error
