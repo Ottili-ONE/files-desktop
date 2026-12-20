@@ -9,4 +9,4 @@ name = "ottili-files"
 path = "src/main.rs"
 [dependencies]
 ottili-files-core = { path = "../core" }
-anyhow = "1"
+webbrowser = "1"

@@ -157,3 +157,8 @@ err_session_ended = "O início de sessão deste computador terminou. Inicie sess
 err_offline = "O servidor não está acessível neste momento."
 err_digest = "Um ficheiro transferido estava danificado. Não foi utilizado."
 err_other = "Algo correu mal."
+
+browser_ok_title = "Sessão iniciada"
+browser_ok_body = "Pode fechar este separador e voltar ao Ottili Files."
+browser_fail_title = "Não foi possível iniciar sessão"
+browser_fail_body = "Feche este separador e tente novamente no Ottili Files."

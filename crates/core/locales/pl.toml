@@ -157,3 +157,8 @@ err_session_ended = "Logowanie tego komputera wygasło. Zaloguj się ponownie."
 err_offline = "Serwer jest teraz niedostępny."
 err_digest = "Pobrany plik był uszkodzony. Nie został użyty."
 err_other = "Coś poszło nie tak."
+
+browser_ok_title = "Jesteś zalogowany"
+browser_ok_body = "Możesz zamknąć tę kartę i wrócić do Ottili Files."
+browser_fail_title = "Logowanie się nie udało"
+browser_fail_body = "Zamknij tę kartę i spróbuj ponownie w Ottili Files."

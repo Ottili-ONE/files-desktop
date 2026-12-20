@@ -157,3 +157,8 @@ err_session_ended = "La connexion de cet ordinateur a expiré. Veuillez vous rec
 err_offline = "Le serveur est injoignable pour le moment."
 err_digest = "Un fichier téléchargé était endommagé. Il n’a pas été utilisé."
 err_other = "Une erreur est survenue."
+
+browser_ok_title = "Vous êtes connecté"
+browser_ok_body = "Vous pouvez fermer cet onglet et revenir à Ottili Files."
+browser_fail_title = "La connexion a échoué"
+browser_fail_body = "Fermez cet onglet et réessayez dans Ottili Files."

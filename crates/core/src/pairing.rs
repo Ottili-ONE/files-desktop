@@ -85,3 +85,16 @@ mod tests {
         assert!(t.join().unwrap().is_err());
     }
 }
+
+/// The page the browser shows after coming back to this computer.
+pub fn result_page(lang: &crate::i18n::Lang, ok: bool) -> String {
+    let (title, body) = if ok { (lang.t("browser_ok_title"), lang.t("browser_ok_body")) } else { (lang.t("browser_fail_title"), lang.t("browser_fail_body")) };
+    let mark = if ok { "#1f9d55" } else { "#c0392b" };
+    format!(
+        "<!doctype html><html lang=\"{}\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title>\
+         <body style=\"margin:0;min-height:100vh;display:grid;place-items:center;font:16px system-ui,sans-serif;background:#f6f7f9;color:#1b1f24\">\
+         <main style=\"max-width:26rem;padding:2rem;text-align:center\"><div style=\"width:3rem;height:3rem;border-radius:50%;background:{mark};margin:0 auto 1rem\"></div>\
+         <h1 style=\"font-size:1.3rem;margin:0 0 .5rem\">{title}</h1><p style=\"margin:0;color:#4a5560\">{body}</p></main></body></html>",
+        lang.code()
+    )
+}

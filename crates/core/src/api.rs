@@ -26,7 +26,7 @@ pub struct RemoteFolder { pub id: String, pub name: String, pub parent_id: Optio
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Quota { pub used_bytes: u64, pub soft_limit_bytes: u64, pub hard_limit_bytes: u64, pub max_file_bytes: u64, pub state: String }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Listing { pub space_id: String, pub files: Vec<RemoteFile>, pub folders: Vec<RemoteFolder> }
 
 #[derive(Clone, Debug)]
@@ -81,7 +81,12 @@ impl Api {
         let code = status.as_u16();
         let body = resp.text().unwrap_or_default();
         let j: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-        let (ecode, message) = (s(&j, "error"), s(&j, "message"));
+        let (ecode, mut message) = (s(&j, "error"), s(&j, "message"));
+        // The Platform names the offending fields; keep them, a bare "validation_failed" cannot be diagnosed.
+        if let Some(fe) = j.get("field_errors").and_then(Value::as_array) {
+            let list: Vec<String> = fe.iter().map(|f| format!("{} {}", s(f, "path"), s(f, "code"))).collect();
+            if !list.is_empty() { message = format!("{message} [{}]", list.join(", ")); }
+        }
         Err(match code {
             401 => Error::SessionEnded,
             409 if ecode == "conflict" || message.contains("version_conflict") || ecode == "version_conflict" => Error::VersionConflict,

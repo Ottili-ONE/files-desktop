@@ -157,3 +157,8 @@ err_session_ended = "L’accesso di questo computer è terminato. Accedi di nuov
 err_offline = "Il server non è raggiungibile al momento."
 err_digest = "Un file scaricato era danneggiato. Non è stato usato."
 err_other = "Qualcosa è andato storto."
+
+browser_ok_title = "Hai effettuato l’accesso"
+browser_ok_body = "Puoi chiudere questa scheda e tornare a Ottili Files."
+browser_fail_title = "L’accesso non è riuscito"
+browser_fail_body = "Chiudi questa scheda e riprova in Ottili Files."

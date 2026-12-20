@@ -157,3 +157,8 @@ err_session_ended = "The sign-in of this computer has ended. Please sign in agai
 err_offline = "The server is not reachable right now."
 err_digest = "A downloaded file was damaged. It was not used."
 err_other = "Something went wrong."
+
+browser_ok_title = "You are signed in"
+browser_ok_body = "You can close this tab and go back to Ottili Files."
+browser_fail_title = "Signing in did not work"
+browser_fail_body = "Close this tab and try again in Ottili Files."

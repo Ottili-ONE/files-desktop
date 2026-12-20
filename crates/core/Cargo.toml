@@ -30,7 +30,6 @@ globset = "0.4"
 walkdir = "2"
 gethostname = "0.5"
 log = "0.4"
-keyring = { version = "3", default-features = false }
 sys-locale = "0.3"
 fs2 = "0.4"
 

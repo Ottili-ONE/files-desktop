@@ -76,7 +76,7 @@ impl Env {
         Env { fake: Fake::default(), store: Store::memory().unwrap(), ignore: Ignore::new(&[]), ctl: Control::new(), dir, rescue, mass: 20 }
     }
     fn root(&self) -> PathBuf { self.dir.path().join("root") }
-    fn pair(&self, prefix: &str, mode: Mode) -> Pair { Pair { id: "p1".into(), label: "Test".into(), root: self.root(), space_id: "spc".into(), remote_prefix: prefix.into(), mode } }
+    fn pair(&self, prefix: &str, mode: Mode) -> Pair { Pair { id: "p1".into(), label: "Test".into(), root: self.root(), space_id: "spc".into(), remote_prefix: prefix.into(), mode, hidden: vec![] } }
     fn sync(&self, pair: &Pair) -> Result<Report> {
         let ctx = Ctx { backend: &self.fake, store: &self.store, ignore: &self.ignore, os: Os::Linux, device: "Laptop", rescue_dir: &self.rescue, max_file_bytes: 0, settle: Duration::ZERO, control: &self.ctl, up_kbps: 0, down_kbps: 0, mass_delete_min: self.mass };
         run_pair(&ctx, pair, &mut |_| {})
@@ -267,4 +267,22 @@ fn junk_files_are_never_sent() {
     let r = e.sync(&e.pair("", Mode::TwoWay)).unwrap();
     assert_eq!(r.uploaded, 1);
     assert_eq!(e.fake.live_names(), ["real.txt"]);
+}
+
+#[test]
+fn a_hidden_folder_is_neither_downloaded_nor_uploaded_nor_deleted() {
+    let e = Env::new();
+    let fo = e.fake.id("fo");
+    e.fake.s.borrow_mut().folders.insert(fo.clone(), ("Computer backups".into(), None));
+    e.fake.put("backed-up.txt", Some(&fo), b"copy");
+    e.fake.put("normal.txt", None, b"n");
+    e.write("Computer backups/mine.txt", "local only");
+    let mut p = e.pair("", Mode::TwoWay);
+    p.hidden = vec!["Computer backups".into()];
+    let r = e.sync(&p).unwrap();
+    assert_eq!((r.uploaded, r.downloaded, r.failed), (0, 1, 0));
+    assert_eq!(e.read("normal.txt").as_deref(), Some("n"));
+    assert!(e.read("Computer backups/backed-up.txt").is_none());
+    assert!(e.fake.find("mine.txt").is_none());
+    assert_eq!(e.sync(&p).unwrap(), Report::default());
 }

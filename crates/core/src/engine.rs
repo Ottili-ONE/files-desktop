@@ -49,6 +49,9 @@ pub struct Pair {
     /// Where in the space the folder lives ("" = the space itself), '/'-separated.
     pub remote_prefix: String,
     pub mode: Mode,
+    /// Top-level folders (relative to the pair) that are left out of the picture on both sides: the backups live in the
+    /// private space, and must not come back down as a second copy next to the originals.
+    pub hidden: Vec<String>,
 }
 
 /// Lets the app stop a run and pause the engine from another thread.
@@ -126,6 +129,12 @@ pub fn run_pair(ctx: &Ctx, pair: &Pair, emit: &mut dyn FnMut(Event)) -> Result<R
     let scanned = scan::scan(&pair.root, ctx.ignore, ctx.os, &base, ctx.settle, &|| ctx.control.stopped())?;
     let mut remote_map = tree.entries.clone();
     let local_map = scanned.entries.clone();
+    for h in &pair.hidden {
+        let below = format!("{h}/");
+        remote_map.retain(|k, _| k != h && !k.starts_with(&below));
+        base.retain(|k, _| k != h && !k.starts_with(&below));
+    }
+    let local_map: HashMap<String, Local> = local_map.into_iter().filter(|(k, _)| !pair.hidden.iter().any(|h| k == h || k.starts_with(&format!("{h}/")))).collect();
     // Anything unsettled or unreadable is left out of the picture on every side, so it can neither be uploaded nor "deleted".
     for u in &scanned.unstable {
         let below = format!("{u}/");

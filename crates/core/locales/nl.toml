@@ -157,3 +157,8 @@ err_session_ended = "De aanmelding van deze computer is beëindigd. Meld je opni
 err_offline = "De server is nu niet bereikbaar."
 err_digest = "Een gedownload bestand was beschadigd. Het is niet gebruikt."
 err_other = "Er ging iets mis."
+
+browser_ok_title = "Je bent aangemeld"
+browser_ok_body = "Je kunt dit tabblad sluiten en teruggaan naar Ottili Files."
+browser_fail_title = "Aanmelden is niet gelukt"
+browser_fail_body = "Sluit dit tabblad en probeer het opnieuw in Ottili Files."

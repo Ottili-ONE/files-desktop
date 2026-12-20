@@ -157,3 +157,8 @@ err_session_ended = "La sesión de este equipo ha terminado. Inicia sesión de n
 err_offline = "El servidor no está disponible ahora mismo."
 err_digest = "Un archivo descargado estaba dañado. No se usó."
 err_other = "Algo salió mal."
+
+browser_ok_title = "Has iniciado sesión"
+browser_ok_body = "Puedes cerrar esta pestaña y volver a Ottili Files."
+browser_fail_title = "No se pudo iniciar sesión"
+browser_fail_body = "Cierra esta pestaña e inténtalo de nuevo en Ottili Files."

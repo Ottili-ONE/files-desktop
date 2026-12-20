@@ -108,4 +108,20 @@ impl Action {
 pub fn depth(path: &str) -> usize { path.matches('/').count() }
 pub fn parent(path: &str) -> &str { path.rfind('/').map(|i| &path[..i]).unwrap_or("") }
 pub fn file_name(path: &str) -> &str { path.rsplit('/').next().unwrap_or(path) }
-pub fn join(dir: &str, name: &str) -> String { if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") } }
+pub fn join(dir: &str, name: &str) -> String {
+    if dir.is_empty() { name.to_string() } else if name.is_empty() { dir.to_string() } else { format!("{dir}/{name}") }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn joining_nothing_to_a_folder_gives_the_folder_itself() {
+        // A file at the top of a backup folder has the parent "": its folder is the prefix, not "prefix/" (which would name a folder "").
+        assert_eq!(join("Computer backups/pc/docs", ""), "Computer backups/pc/docs");
+        assert_eq!(file_name(&join("Computer backups/pc/docs", "")), "docs");
+        assert_eq!(join("", "a"), "a");
+        assert_eq!(join("x", "a"), "x/a");
+    }
+}

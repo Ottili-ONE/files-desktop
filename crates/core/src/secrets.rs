@@ -5,12 +5,27 @@ use crate::error::Result;
 
 const SERVICE: &str = "Ottili Files";
 
+/// Stand-in type for systems without a vault; never constructed.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub struct Vault;
+#[cfg(not(any(windows, target_os = "macos")))]
+impl Vault {
+    fn get_password(&self) -> std::result::Result<String, ()> { Err(()) }
+    fn set_password(&self, _: &str) -> std::result::Result<(), ()> { Err(()) }
+    fn delete_credential(&self) -> std::result::Result<(), ()> { Err(()) }
+}
+
 pub struct TokenStore { account: String, file: std::path::PathBuf }
 
 impl TokenStore {
     pub fn new(env: Env, paths: &Paths) -> TokenStore { TokenStore { account: format!("device-token-{}", env.profile()), file: paths.token_file() } }
 
+    /// Windows and macOS have a vault we can rely on. Linux has none that every desktop offers (and a
+    /// missing one must never swallow the token silently), so there the token lives in a private file.
+    #[cfg(any(windows, target_os = "macos"))]
     fn entry(&self) -> Option<keyring::Entry> { keyring::Entry::new(SERVICE, &self.account).ok() }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn entry(&self) -> Option<Vault> { let _ = (SERVICE, &self.account); None }
 
     pub fn get(&self) -> Option<String> {
         if let Some(Ok(t)) = self.entry().map(|e| e.get_password()) { if !t.is_empty() { return Some(t); } }

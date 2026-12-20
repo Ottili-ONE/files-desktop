@@ -157,3 +157,8 @@ err_session_ended = "Die Anmeldung dieses Computers ist abgelaufen. Bitte melde 
 err_offline = "Der Server ist gerade nicht erreichbar."
 err_digest = "Eine heruntergeladene Datei war beschädigt. Sie wurde nicht verwendet."
 err_other = "Etwas ist schiefgelaufen."
+
+browser_ok_title = "Du bist angemeldet"
+browser_ok_body = "Du kannst diesen Tab schließen und zu Ottili Files zurückgehen."
+browser_fail_title = "Das Anmelden hat nicht geklappt"
+browser_fail_body = "Schließe diesen Tab und versuche es in Ottili Files noch einmal."
