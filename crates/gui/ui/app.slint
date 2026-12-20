@@ -1,0 +1,501 @@
+// Ottili Files desktop: all screens. Words come from the translation catalogs (`Tr.t`), never from this file.
+// Colours come from the system palette, so light and dark follow the computer.
+import { Button, CheckBox, ComboBox, LineEdit, ProgressIndicator, ScrollView, Switch, Palette } from "std-widgets.slint";
+
+export global Tr {
+    in property <int> rev;
+    pure callback lookup(string, int) -> string;
+    pure public function t(key: string) -> string { return lookup(key, rev); }
+}
+
+export struct ActivityRow { title: string, detail: string, ok: bool }
+export struct BackupRow { id: string, name: string, path: string, enabled: bool, keep_deleted: bool, last: string }
+export struct SuggestRow { name: string, path: string, checked: bool }
+export struct SpaceRow { id: string, name: string, included: bool }
+export struct DeviceRow { id: string, name: string, os: string, seen: string, current: bool }
+
+// ---------------------------------------------------------------- building blocks
+
+component Badge inherits Rectangle {
+    in property <string> text;
+    background: Palette.alternate-background;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Palette.border;
+    HorizontalLayout {
+        padding-left: 8px; padding-right: 8px; padding-top: 2px; padding-bottom: 2px;
+        Text { text: root.text; font-size: 11px; color: Palette.foreground; vertical-alignment: center; }
+    }
+}
+
+component Muted inherits Text {
+    color: Palette.foreground.with-alpha(0.65);
+    font-size: 13px;
+    wrap: word-wrap;
+}
+
+component Heading inherits Text {
+    font-size: 22px;
+    font-weight: 600;
+    color: Palette.foreground;
+    wrap: word-wrap;
+}
+
+component Rule inherits Rectangle {
+    height: 1px;
+    background: Palette.border;
+}
+
+component Logo inherits Rectangle {
+    in property <image> mark;
+    in property <length> size: 40px;
+    width: root.size; height: root.size;
+    Image { source: root.mark; width: parent.width; height: parent.height; image-fit: contain; }
+}
+
+// A status dot: its colour is the state, nothing else.
+component StateDot inherits Rectangle {
+    in property <string> state; // ok | busy | warn | off
+    width: 10px; height: 10px; border-radius: 5px;
+    background: state == "ok" ? #2e9d5b : state == "busy" ? Palette.accent-background : state == "warn" ? #d68a00 : Palette.foreground.with-alpha(0.4);
+}
+
+component Section inherits VerticalLayout {
+    in property <string> title;
+    spacing: 8px;
+    Text { text: root.title; font-size: 13px; font-weight: 600; color: Palette.foreground; }
+    @children
+}
+
+// ---------------------------------------------------------------- first-run setup
+
+export component OnboardingWindow inherits Window {
+    title: Tr.t("app_name");
+    icon: root.mark;
+    preferred-width: 520px; preferred-height: 600px;
+    min-width: 480px; min-height: 560px;
+    background: Palette.background;
+
+    in property <image> mark;
+    in property <bool> staging;
+    in-out property <int> step: 0;          // 0 welcome, 1 sign in, 2 folder, 3 backup, 4 done
+    in property <int> signin: 0;            // 0 not started, 1 waiting, 2 failed
+    in property <string> signin_error;
+    in-out property <string> folder;
+    in property <string> folder_error;
+    in property <[SuggestRow]> suggestions;
+    in property <string> backup_hint;
+
+    callback start_signin();
+    callback cancel_signin();
+    callback reopen_browser();
+    callback choose_folder();
+    callback folder_edited(string);
+    callback toggle_suggestion(int, bool);
+    callback add_backup_folder();
+    callback skip_backup();
+    callback to_step(int);
+    callback finish(bool);
+
+    VerticalLayout {
+        padding: 32px; spacing: 20px;
+
+        // progress through the setup: four steps after the welcome page
+        HorizontalLayout {
+            spacing: 6px;
+            height: 4px;
+            visible: root.step > 0 && root.step < 4;
+            for i in [1, 2, 3]: Rectangle {
+                height: 4px; border-radius: 2px;
+                background: i <= root.step ? Palette.accent-background : Palette.border;
+            }
+        }
+
+        if root.step == 0: VerticalLayout {
+            spacing: 16px; alignment: center; vertical-stretch: 1;
+            Logo { mark: root.mark; size: 72px; horizontal-stretch: 0; }
+            Heading { text: Tr.t("welcome_title"); }
+            Muted { text: Tr.t("welcome_body"); font-size: 15px; }
+            if root.staging: Badge { text: Tr.t("staging_badge"); horizontal-stretch: 0; }
+        }
+
+        if root.step == 1: VerticalLayout {
+            spacing: 14px; vertical-stretch: 1; alignment: start;
+            Heading { text: Tr.t("signin_title"); }
+            Muted { text: root.signin == 0 ? Tr.t("signin_button") : Tr.t("signin_body"); }
+            if root.signin == 1: HorizontalLayout {
+                spacing: 12px; alignment: start;
+                ProgressIndicator { indeterminate: true; width: 160px; }
+                Muted { text: Tr.t("signin_waiting"); vertical-alignment: center; }
+            }
+            if root.signin == 2: Text { text: root.signin_error; color: #c43d3d; font-size: 14px; wrap: word-wrap; }
+            if root.signin == 1: HorizontalLayout {
+                alignment: start;
+                Button { text: Tr.t("signin_reopen"); clicked => { root.reopen_browser(); } }
+            }
+        }
+
+        if root.step == 2: VerticalLayout {
+            spacing: 14px; vertical-stretch: 1; alignment: start;
+            Heading { text: Tr.t("folder_title"); }
+            Muted { text: Tr.t("folder_body"); }
+            HorizontalLayout {
+                spacing: 8px;
+                LineEdit { text <=> root.folder; edited(t) => { root.folder_edited(t); } }
+                Button { text: Tr.t("folder_change"); clicked => { root.choose_folder(); } }
+            }
+            if root.folder_error != "": Text { text: root.folder_error; color: #c43d3d; font-size: 13px; wrap: word-wrap; }
+        }
+
+        if root.step == 3: VerticalLayout {
+            spacing: 14px; vertical-stretch: 1; alignment: start;
+            Heading { text: Tr.t("backup_title"); }
+            Muted { text: Tr.t("backup_body"); }
+            VerticalLayout {
+                spacing: 4px;
+                for s[i] in root.suggestions: CheckBox {
+                    text: s.name;
+                    checked: s.checked;
+                    toggled => { root.toggle_suggestion(i, self.checked); }
+                }
+            }
+            HorizontalLayout { alignment: start; Button { text: Tr.t("backup_add"); clicked => { root.add_backup_folder(); } } }
+            Muted { text: root.backup_hint; font-size: 12px; }
+        }
+
+        if root.step == 4: VerticalLayout {
+            spacing: 16px; alignment: center; vertical-stretch: 1;
+            Logo { mark: root.mark; size: 56px; horizontal-stretch: 0; }
+            Heading { text: Tr.t("done_title"); }
+            Muted { text: Tr.t("done_body"); font-size: 15px; }
+        }
+
+        Rule { }
+        HorizontalLayout {
+            spacing: 8px;
+            if root.step == 1 && root.signin == 1: Button { text: Tr.t("signin_cancel"); clicked => { root.cancel_signin(); } }
+            if root.step == 2 || root.step == 3: Button { text: Tr.t("folder_back"); clicked => { root.to_step(root.step - 1); } }
+            Rectangle { horizontal-stretch: 1; }
+            if root.step == 0: Button { text: Tr.t("welcome_start"); primary: true; clicked => { root.to_step(1); root.start_signin(); } }
+            if root.step == 1 && root.signin == 2: Button { text: Tr.t("signin_button"); primary: true; clicked => { root.start_signin(); } }
+            if root.step == 2: Button { text: Tr.t("folder_continue"); primary: true; enabled: root.folder != "" && root.folder_error == ""; clicked => { root.to_step(3); } }
+            if root.step == 3: Button { text: Tr.t("backup_not_now"); clicked => { root.skip_backup(); root.to_step(4); } }
+            if root.step == 3: Button { text: Tr.t("backup_continue"); primary: true; clicked => { root.to_step(4); } }
+            if root.step == 4: Button { text: Tr.t("done_open_folder"); clicked => { root.finish(true); } }
+            if root.step == 4: Button { text: Tr.t("done_finish"); primary: true; clicked => { root.finish(false); } }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the small window next to the clock
+
+export component PanelWindow inherits Window {
+    title: Tr.t("app_name");
+    icon: root.mark;
+    preferred-width: 380px; preferred-height: 640px;
+    min-width: 340px; min-height: 480px;
+    background: Palette.background;
+
+    in property <image> mark;
+    in property <bool> staging;
+    in property <string> state: "ok";          // ok | busy | warn | off
+    in property <string> headline;
+    in property <string> subline;
+    in property <float> progress: -1;          // < 0: no bar
+    in property <bool> paused;
+    in property <bool> signed_out;
+    in property <int> held;
+    in property <string> held_text;
+    in property <[ActivityRow]> activity;
+    in property <string> quota_text;
+    in property <float> quota_fraction: 0;
+    in property <bool> has_quota;
+
+    callback open_folder();
+    callback open_web();
+    callback sync_now();
+    callback toggle_pause();
+    callback open_settings();
+    callback sign_in();
+    callback quit();
+    callback confirm_deletions();
+    callback keep_files();
+
+    VerticalLayout {
+        padding: 20px; spacing: 14px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            Logo { mark: root.mark; size: 28px; }
+            Text { text: Tr.t("app_name"); font-size: 16px; font-weight: 600; vertical-alignment: center; color: Palette.foreground; }
+            Rectangle { horizontal-stretch: 1; }
+            if root.staging: Badge { text: Tr.t("staging_badge"); }
+        }
+
+        // what is happening right now
+        VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 8px;
+                StateDot { state: root.state; y: 6px; }
+                Text { text: root.headline; font-size: 15px; font-weight: 600; color: Palette.foreground; wrap: word-wrap; horizontal-stretch: 1; }
+            }
+            if root.subline != "": Muted { text: root.subline; }
+            if root.progress >= 0: ProgressIndicator { progress: root.progress; }
+        }
+
+        if root.held > 0: Rectangle {
+            background: Palette.alternate-background;
+            border-radius: 6px; border-width: 1px; border-color: #d68a00;
+            VerticalLayout {
+                padding: 12px; spacing: 10px;
+                Text { text: root.held_text; wrap: word-wrap; font-size: 13px; color: Palette.foreground; }
+                HorizontalLayout {
+                    spacing: 8px; alignment: start;
+                    Button { text: Tr.t("action_keep_files"); primary: true; clicked => { root.keep_files(); } }
+                    Button { text: Tr.t("action_confirm_deletions"); clicked => { root.confirm_deletions(); } }
+                }
+            }
+        }
+
+        if root.signed_out: HorizontalLayout { alignment: start; Button { text: Tr.t("action_sign_in"); primary: true; clicked => { root.sign_in(); } } }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Button { text: Tr.t("action_open_folder"); clicked => { root.open_folder(); } horizontal-stretch: 1; }
+            Button { text: Tr.t("action_open_web"); clicked => { root.open_web(); } horizontal-stretch: 1; }
+        }
+
+        Rule { }
+        Text { text: Tr.t("activity_title"); font-size: 13px; font-weight: 600; color: Palette.foreground; }
+
+        if root.activity.length == 0: Muted { text: Tr.t("activity_empty"); vertical-stretch: 1; }
+        if root.activity.length > 0: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 10px;
+                for a in root.activity: VerticalLayout {
+                    spacing: 1px;
+                    Text { text: a.title; font-size: 13px; color: Palette.foreground; overflow: elide; }
+                    Text { text: a.detail; font-size: 12px; wrap: word-wrap; color: a.ok ? Palette.foreground.with-alpha(0.65) : #b32d2d; }
+                }
+            }
+        }
+
+        Rule { }
+        if root.has_quota: VerticalLayout {
+            spacing: 4px;
+            ProgressIndicator { progress: root.quota_fraction; }
+            Muted { text: root.quota_text; font-size: 12px; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Button { text: root.paused ? Tr.t("action_resume") : Tr.t("action_pause"); clicked => { root.toggle_pause(); } enabled: !root.signed_out; horizontal-stretch: 1; }
+            Button { text: Tr.t("action_sync_now"); clicked => { root.sync_now(); } enabled: !root.signed_out && !root.paused; horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Button { text: Tr.t("action_settings"); clicked => { root.open_settings(); } horizontal-stretch: 1; }
+            Button { text: Tr.t("action_quit_short"); clicked => { root.quit(); } horizontal-stretch: 1; }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- settings
+
+component TabButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+    height: 36px;
+    border-radius: 6px;
+    background: active ? Palette.accent-background.with-alpha(0.16) : area.has-hover ? Palette.alternate-background : transparent;
+    Text { text: root.text; x: 12px; vertical-alignment: center; font-size: 14px; color: Palette.foreground; font-weight: root.active ? 600 : 400; }
+    area := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component SettingsWindow inherits Window {
+    title: Tr.t("settings_title");
+    icon: root.mark;
+    preferred-width: 760px; preferred-height: 580px;
+    min-width: 660px; min-height: 480px;
+    background: Palette.background;
+
+    in property <image> mark;
+    in-out property <int> tab: 0;       // 0 account, 1 sync, 2 backup, 3 general, 4 advanced
+    in property <bool> staging;
+    in property <bool> signed_in;
+
+    // account
+    in property <string> account_line;
+    in property <[DeviceRow]> devices;
+    // sync
+    in-out property <string> sync_folder;
+    in property <[SpaceRow]> spaces;
+    // backup
+    in property <[BackupRow]> backups;
+    in property <string> backup_where;
+    // general
+    in property <[string]> languages;
+    in-out property <int> language_index;
+    in-out property <bool> autostart;
+    in-out property <bool> notifications;
+    in-out property <string> upload_limit;
+    in-out property <string> download_limit;
+    in-out property <string> max_file;
+    // advanced
+    in property <string> server;
+    in property <string> version;
+    in-out property <string> ignore_text;
+
+    callback sign_out();
+    callback sign_in();
+    callback remove_device(string);
+    callback move_folder();
+    callback toggle_space(int, bool);
+    callback add_backup();
+    callback remove_backup(string);
+    callback toggle_backup_keep(string, bool);
+    callback language_changed(int);
+    callback autostart_changed(bool);
+    callback notifications_changed(bool);
+    callback limits_changed();
+    callback ignore_changed(string);
+    callback open_log();
+    callback open_data();
+    callback reset_memory();
+
+    HorizontalLayout {
+        // left: the tabs
+        Rectangle {
+            width: 190px;
+            background: Palette.alternate-background;
+            VerticalLayout {
+                padding: 16px; spacing: 4px; alignment: start;
+                Text { text: Tr.t("settings_title"); font-size: 18px; font-weight: 600; color: Palette.foreground; }
+                Rectangle { height: 10px; }
+                TabButton { text: Tr.t("tab_account"); active: root.tab == 0; clicked => { root.tab = 0; } }
+                TabButton { text: Tr.t("tab_sync"); active: root.tab == 1; clicked => { root.tab = 1; } }
+                TabButton { text: Tr.t("tab_backup"); active: root.tab == 2; clicked => { root.tab = 2; } }
+                TabButton { text: Tr.t("tab_general"); active: root.tab == 3; clicked => { root.tab = 3; } }
+                TabButton { text: Tr.t("tab_advanced"); active: root.tab == 4; clicked => { root.tab = 4; } }
+            }
+        }
+
+        ScrollView {
+            horizontal-stretch: 1;
+            VerticalLayout {
+                padding: 28px; spacing: 20px; alignment: start;
+
+                if root.tab == 0: VerticalLayout {
+                    spacing: 20px;
+                    Heading { text: Tr.t("tab_account"); }
+                    Section {
+                        title: Tr.t("account_computer");
+                        Text { text: root.account_line; font-size: 14px; color: Palette.foreground; wrap: word-wrap; }
+                        HorizontalLayout {
+                            alignment: start;
+                            if root.signed_in: Button { text: Tr.t("account_sign_out"); clicked => { root.sign_out(); } }
+                            if !root.signed_in: Button { text: Tr.t("action_sign_in"); primary: true; clicked => { root.sign_in(); } }
+                        }
+                        if root.signed_in: Muted { text: Tr.t("account_sign_out_hint"); font-size: 12px; }
+                    }
+                    if root.devices.length > 0: Section {
+                        title: Tr.t("account_devices");
+                        for d in root.devices: HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                Text { text: d.current ? d.name + " (" + Tr.t("account_this_device") + ")" : d.name; font-size: 14px; color: Palette.foreground; }
+                                Muted { text: d.os + " · " + d.seen; font-size: 12px; }
+                            }
+                            if !d.current: Button { text: Tr.t("account_remove_device"); clicked => { root.remove_device(d.id); } }
+                        }
+                    }
+                }
+
+                if root.tab == 1: VerticalLayout {
+                    spacing: 20px;
+                    Heading { text: Tr.t("tab_sync"); }
+                    Section {
+                        title: Tr.t("sync_folder");
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit { text <=> root.sync_folder; read-only: true; }
+                            Button { text: Tr.t("sync_move_folder"); clicked => { root.move_folder(); } }
+                        }
+                    }
+                    Section {
+                        title: Tr.t("sync_spaces");
+                        for s[i] in root.spaces: CheckBox { text: s.name; checked: s.included; toggled => { root.toggle_space(i, self.checked); } }
+                    }
+                }
+
+                if root.tab == 2: VerticalLayout {
+                    spacing: 16px;
+                    Heading { text: Tr.t("backup_settings_title"); }
+                    if root.backups.length == 0: Muted { text: Tr.t("backup_empty"); }
+                    for b in root.backups: Rectangle {
+                        border-width: 1px; border-color: Palette.border; border-radius: 6px;
+                        VerticalLayout {
+                            padding: 12px; spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    Text { text: b.name; font-size: 14px; font-weight: 600; color: Palette.foreground; }
+                                    Muted { text: b.path; font-size: 12px; }
+                                    if b.last != "": Muted { text: b.last; font-size: 12px; }
+                                }
+                                Button { text: Tr.t("backup_remove"); clicked => { root.remove_backup(b.id); } }
+                            }
+                            CheckBox { text: Tr.t("backup_keep_deleted"); checked: b.keep_deleted; toggled => { root.toggle_backup_keep(b.id, self.checked); } }
+                        }
+                    }
+                    HorizontalLayout { alignment: start; Button { text: Tr.t("backup_add"); clicked => { root.add_backup(); } } }
+                    Muted { text: root.backup_where; font-size: 12px; }
+                }
+
+                if root.tab == 3: VerticalLayout {
+                    spacing: 20px;
+                    Heading { text: Tr.t("tab_general"); }
+                    Section {
+                        title: Tr.t("general_language");
+                        HorizontalLayout { alignment: start; ComboBox { model: root.languages; current-index <=> root.language_index; selected(v) => { root.language_changed(root.language_index); } width: 260px; } }
+                    }
+                    Section {
+                        title: "";
+                        Switch { text: Tr.t("general_autostart"); checked <=> root.autostart; toggled => { root.autostart_changed(self.checked); } }
+                        Switch { text: Tr.t("general_notifications"); checked <=> root.notifications; toggled => { root.notifications_changed(self.checked); } }
+                    }
+                    Section {
+                        title: Tr.t("general_bandwidth");
+                        HorizontalLayout { spacing: 8px; Text { text: Tr.t("general_upload_limit") + " (KB/s)"; vertical-alignment: center; width: 200px; color: Palette.foreground; font-size: 14px; } LineEdit { text <=> root.upload_limit; input-type: number; placeholder-text: Tr.t("general_bandwidth_none"); width: 140px; edited(t) => { root.limits_changed(); } } }
+                        HorizontalLayout { spacing: 8px; Text { text: Tr.t("general_download_limit") + " (KB/s)"; vertical-alignment: center; width: 200px; color: Palette.foreground; font-size: 14px; } LineEdit { text <=> root.download_limit; input-type: number; placeholder-text: Tr.t("general_bandwidth_none"); width: 140px; edited(t) => { root.limits_changed(); } } }
+                        HorizontalLayout { spacing: 8px; Text { text: Tr.t("general_max_file") + " (MB)"; vertical-alignment: center; width: 200px; color: Palette.foreground; font-size: 14px; } LineEdit { text <=> root.max_file; input-type: number; placeholder-text: Tr.t("general_max_file_none"); width: 140px; edited(t) => { root.limits_changed(); } } }
+                    }
+                }
+
+                if root.tab == 4: VerticalLayout {
+                    spacing: 20px;
+                    Heading { text: Tr.t("tab_advanced"); }
+                    Section {
+                        title: Tr.t("advanced_server");
+                        HorizontalLayout { spacing: 8px; alignment: start; Text { text: root.server; font-size: 14px; color: Palette.foreground; vertical-alignment: center; } if root.staging: Badge { text: Tr.t("staging_badge"); } }
+                    }
+                    Section {
+                        title: Tr.t("advanced_ignore");
+                        LineEdit { text <=> root.ignore_text; edited(t) => { root.ignore_changed(t); } }
+                    }
+                    HorizontalLayout { spacing: 8px; alignment: start; Button { text: Tr.t("advanced_open_log"); clicked => { root.open_log(); } } Button { text: Tr.t("advanced_open_data"); clicked => { root.open_data(); } } }
+                    Section {
+                        title: Tr.t("advanced_reset");
+                        Muted { text: Tr.t("advanced_reset_hint"); font-size: 12px; }
+                        HorizontalLayout { alignment: start; Button { text: Tr.t("advanced_reset"); clicked => { root.reset_memory(); } } }
+                    }
+                    Muted { text: root.version; font-size: 12px; }
+                }
+            }
+        }
+    }
+}

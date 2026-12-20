@@ -1,0 +1,48 @@
+[package]
+name = "ottili-files-gui"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.93"
+publish.workspace = true
+license.workspace = true
+description = "The Ottili Files desktop app (window, tray, first-run setup)."
+
+[[bin]]
+name = "ottili-files-app"
+path = "src/main.rs"
+
+[lib]
+name = "ottili_files_gui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ottili-files-screenshots"
+path = "src/bin/screenshots.rs"
+required-features = ["headless"]
+
+[features]
+# `native`: real windows through the operating system. `headless`: draws screens into PNG files (design review, tests).
+default = ["native"]
+native = ["slint/backend-winit"]
+headless = ["slint/unstable-fontique-011"]
+
+[dependencies]
+ottili-files-core = { path = "../core" }
+slint = { version = "1", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
+# Slint draws text through fontique; this keeps it from needing fontconfig headers at build time (it is loaded at run time).
+fontique = { version = "=0.11.1", features = ["fontconfig-dlopen"] }
+webbrowser = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+auto-launch = "0.5"
+png = "0.17"
+notify-rust = { version = "4", default-features = false, features = ["z"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.19", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+
+[build-dependencies]
+slint-build = "1"
