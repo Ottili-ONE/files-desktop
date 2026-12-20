@@ -3,7 +3,7 @@
 use crate::icon::{self, Badge};
 use crate::text::Shared;
 use crate::tray::{self, Cmd, Tray};
-use crate::{autostart, bump_text, install_text, sys, view};
+use crate::{autostart, bump_text, install_text, notify, shell, sys, view};
 use crate::{BackupRow, DeviceRow, OnboardingWindow, PanelWindow, SettingsWindow, SpaceRow, SuggestRow};
 use ottili_files_core::api::{Api, Device, Space};
 use ottili_files_core::backup;
@@ -108,6 +108,7 @@ pub fn run(opts: Options) -> i32 {
     app.load_activity();
 
     if !settings.onboarded { app.show_onboarding(false); } else if !app.background { app.show_panel(); }
+    if settings.onboarded { app.link_shell(&settings.effective_sync_root(app.env)); }
 
     let timer = Timer::default();
     {
@@ -167,18 +168,27 @@ impl App {
         let mut changed = false;
         let mut reload_activity = false;
         let updates: Vec<Update> = self.daemon.borrow().as_ref().map(|d| d.updates.try_iter().collect()).unwrap_or_default();
+        let mut say: Vec<&str> = vec![];
         for u in updates {
             let mut m = self.model.borrow_mut();
             match u {
                 Update::Status(s) => {
                     if matches!(s, Status::Idle { .. } | Status::Attention { .. }) { reload_activity = true; }
+                    if matches!(s, Status::SignedOut) && !matches!(m.status, Status::SignedOut) { say.push("notify_signed_out"); }
                     m.status = s;
                 }
                 Update::Item { .. } => reload_activity = true,
                 Update::Quota(q) => m.quota = Some(q),
-                Update::Held(h) => m.held = h,
+                Update::Held(h) => {
+                    if h > 0 && m.held == 0 { say.push("notify_held"); }
+                    m.held = h;
+                }
             }
             changed = true;
+        }
+        if !say.is_empty() && self.settings().notifications {
+            let lang = self.l();
+            for key in say { notify::show(&lang.t("notify_title"), &lang.t(key)); }
         }
         if reload_activity { self.load_activity(); }
 
@@ -461,6 +471,7 @@ impl App {
             s.onboarded = true;
         });
         autostart::set(self.env, on);
+        self.link_shell(&root);
         let _ = w.hide();
         if open { sys::open_path(&root); }
         if self.tray.borrow().is_none() { self.show_panel(); }
@@ -672,6 +683,13 @@ impl App {
             // the old folder stays untouched; the new one is compared with the server from scratch
             if let Some(st) = &self.store { let _ = st.clear_all(); }
         }
+        let _ = shell::unlink(self.env, &self.paths, &old);
         self.edit(|s| { s.sync_root = Some(new.clone()); s.paused = false; });
+        self.link_shell(&new);
+    }
+
+    /// Sidebar entry and folder picture; best effort, the folder works without them.
+    fn link_shell(&self, root: &Path) {
+        if let Err(e) = shell::link(self.env, &self.paths, root) { eprintln!("Ottili Files: file manager integration: {e}"); }
     }
 }
