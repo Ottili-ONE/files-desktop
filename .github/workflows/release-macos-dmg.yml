@@ -1,0 +1,28 @@
+name: macOS disk image
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to attach the .dmg to (e.g. v0.1.0)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4   # main: the packaging script lives there; the program code is the tagged one
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p ottili-files-gui -p ottili-files-cli
+      - name: Build .app and .dmg
+        run: packaging/macos/build-dmg.sh "${GITHUB_EVENT_INPUTS_TAG#v}" "$RUNNER_TEMP/dmg"
+        env:
+          GITHUB_EVENT_INPUTS_TAG: ${{ inputs.tag }}
+      - name: Attach to the release
+        run: gh release upload "${{ inputs.tag }}" "$RUNNER_TEMP"/dmg/*.dmg --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
