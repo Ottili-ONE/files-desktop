@@ -11,10 +11,20 @@ description = "The Ottili Files desktop app (window, tray, first-run setup)."
 name = "ottili-files-app"
 path = "src/main.rs"
 
+[lib]
+name = "ottili_files_gui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ottili-files-screenshots"
+path = "src/bin/screenshots.rs"
+required-features = ["headless"]
+
 [features]
 # `native`: real windows through the operating system. `headless`: draws screens into PNG files (design review, tests).
 default = ["native"]
 native = ["slint/backend-winit"]
+headless = ["slint/unstable-fontique-011"]
 
 [dependencies]
 ottili-files-core = { path = "../core" }
@@ -22,6 +32,9 @@ slint = { version = "1", default-features = false, features = ["std", "compat-1-
 # Slint draws text through fontique; this keeps it from needing fontconfig headers at build time (it is loaded at run time).
 fontique = { version = "=0.11.1", features = ["fontconfig-dlopen"] }
 webbrowser = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+auto-launch = "0.5"
+png = "0.17"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]

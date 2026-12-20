@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">Ottili Files Icon</title>
+  <desc id="desc">Modern gradient folder icon for Ottili Files.</desc>
+  <defs>
+    <linearGradient id="folderGradient" x1="4" y1="8" x2="123" y2="131" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#54C7FF"/>
+      <stop offset="0.48" stop-color="#398BFF"/>
+      <stop offset="1" stop-color="#725CF6"/>
+    </linearGradient>
+    <linearGradient id="folderHighlight" x1="27" y1="24" x2="99" y2="103" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <g transform="translate(16 14)">
+    <path d="M22 37.5C22 30.596 27.596 25 34.5 25H57.8C61.383 25 64.81 26.537 67.186 29.21L76.5 39.7H118.5C125.404 39.7 131 45.296 131 52.2V117.5C131 124.404 125.404 130 118.5 130H34.5C27.596 130 22 124.404 22 117.5V37.5Z" fill="url(#folderGradient)"/>
+    <path d="M22 37.5C22 30.596 27.596 25 34.5 25H57.8C61.383 25 64.81 26.537 67.186 29.21L76.5 39.7H118.5C125.404 39.7 131 45.296 131 52.2V117.5C131 124.404 125.404 130 118.5 130H34.5C27.596 130 22 124.404 22 117.5V37.5Z" fill="url(#folderHighlight)"/>
+    <path d="M22 62.5C22 55.596 27.596 50 34.5 50H118.5C125.404 50 131 55.596 131 62.5V117.5C131 124.404 125.404 130 118.5 130H34.5C27.596 130 22 124.404 22 117.5V62.5Z" fill="#FFFFFF" fill-opacity="0.10"/>
+    <path d="M57 69.5H96" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round"/>
+    <path d="M57 88.5H96" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round" opacity="0.88"/>
+    <path d="M57 107.5H82" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round" opacity="0.72"/>
+    <circle cx="42" cy="69.5" r="4" fill="#FFFFFF"/>
+    <circle cx="42" cy="88.5" r="4" fill="#FFFFFF" fill-opacity="0.88"/>
+    <circle cx="42" cy="107.5" r="4" fill="#FFFFFF" fill-opacity="0.72"/>
+  </g>
+</svg>
