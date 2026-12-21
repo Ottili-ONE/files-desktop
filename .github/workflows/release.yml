@@ -1,0 +1,132 @@
+name: Release
+
+# Builds every platform artifact for a release tag and attaches them to its GitHub release.
+# The release must already exist (a draft is fine); this workflow never creates or deletes releases.
+# See RELEASE.md for the full checklist.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach the artifacts to (e.g. v0.2.0)
+        required: true
+      source_ref:
+        description: "Git ref to build from (default: the tag). Only for a test run from a branch."
+        required: false
+      upload:
+        description: Attach the artifacts to the release (false = build only, for testing)
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  linux:
+    name: Linux (.deb + tarball)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || inputs.tag }}
+      - name: The release must exist
+        if: ${{ inputs.upload }}
+        run: gh release view "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libfontconfig1-dev libx11-dev libxcb1-dev libwayland-dev libgl1-mesa-dev
+      - run: cargo build --release --locked -p ottili-files-gui -p ottili-files-cli
+      - name: Build .deb and tarball
+        run: packaging/linux/build-linux.sh "${TAG#v}" "$RUNNER_TEMP/dist"
+        env:
+          TAG: ${{ inputs.tag }}
+      - name: Attach to the release
+        if: ${{ inputs.upload }}
+        run: gh release upload "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY" "$RUNNER_TEMP"/dist/* --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  windows:
+    name: Windows (installer + zip)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || inputs.tag }}
+      - name: The release must exist
+        if: ${{ inputs.upload }}
+        run: gh release view "${{ inputs.tag }}" --repo "$env:GITHUB_REPOSITORY" --json tagName -q .tagName
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p ottili-files-gui -p ottili-files-cli
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\dist" | Out-Null
+          Compress-Archive -Path target\release\ottili-files-app.exe, target\release\ottili-files.exe -DestinationPath "$env:RUNNER_TEMP\dist\ottili-files-windows-x86_64.zip"
+      - name: NSIS installer
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress }
+          $version = "${{ inputs.tag }}".TrimStart('v')
+          makensis "/DVERSION=$version" "/DVERSION4=$version.0" packaging\windows\installer.nsi
+          Move-Item "OttiliFiles-Setup-$version-x64.exe" "$env:RUNNER_TEMP\dist\"
+      - name: Attach to the release
+        if: ${{ inputs.upload }}
+        run: gh release upload "${{ inputs.tag }}" --repo "$env:GITHUB_REPOSITORY" "$env:RUNNER_TEMP\dist\*" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  macos:
+    name: macOS (.app + .dmg)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || inputs.tag }}
+      - name: The release must exist
+        if: ${{ inputs.upload }}
+        run: gh release view "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p ottili-files-gui -p ottili-files-cli
+      - name: Build .app and .dmg
+        run: packaging/macos/build-dmg.sh "${TAG#v}" "$RUNNER_TEMP/dist"
+        env:
+          TAG: ${{ inputs.tag }}
+      - name: Attach to the release
+        if: ${{ inputs.upload }}
+        run: gh release upload "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY" "$RUNNER_TEMP"/dist/*.dmg --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  checksums:
+    name: SHA256SUMS.txt
+    needs: [linux, windows, macos]
+    if: ${{ inputs.upload }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Hash everything on the release
+        run: |
+          mkdir dist && cd dist
+          gh release download "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY" --dir .
+          rm -f SHA256SUMS.txt
+          sha256sum * > SHA256SUMS.txt
+          gh release upload "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY" SHA256SUMS.txt --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}

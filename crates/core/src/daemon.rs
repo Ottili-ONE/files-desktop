@@ -239,8 +239,12 @@ fn now_millis() -> i64 { std::time::SystemTime::now().duration_since(std::time::
 
 fn set_paused(svc: &mut Option<Service>, paused: bool) {
     if let Some(s) = svc.as_mut() {
+        // The loop's copy can be seconds old (the poller waits between rounds): reload before
+        // writing, and merge, so a pause can never undo what the window or the CLI changed since.
+        s.settings = Settings::load(&s.paths.settings_file());
+        let base = s.settings.clone();
         s.settings.paused = paused;
-        let _ = s.settings.save(&s.paths.settings_file());
+        let _ = crate::config::save_merged(&s.paths.settings_file(), &base, &s.settings);
     }
 }
 
@@ -277,8 +281,7 @@ mod tests {
         let idle = crate::engine::Report::default();
         assert!(!note_backup(&store, "backup:bk_1", &idle, 100));
         assert_eq!(store.kv_get("backup_last:backup:bk_1"), None);
-        let mut moved = crate::engine::Report::default();
-        moved.uploaded = 3;
+        let moved = crate::engine::Report { uploaded: 3, ..Default::default() };
         assert!(note_backup(&store, "backup:bk_1", &moved, 200));
         assert_eq!(store.kv_get("backup_last:backup:bk_1").as_deref(), Some("200"));
         // a later idle round must not overwrite the time of the last real backup

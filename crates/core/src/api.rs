@@ -13,6 +13,8 @@ use std::time::Duration;
 /// A file up to this size goes in one request; larger files go in parts.
 pub const SINGLE_REQUEST_BYTES: u64 = 1_048_576;
 const GET_RETRIES: u32 = 3;
+/// An id the device store can never hold: the capability probe renames nothing with it.
+const CAPABILITY_PROBE_DEVICE: &str = "dev_capability_probe";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Space { pub id: String, pub kind: String, pub name: String, pub role: String }
@@ -136,6 +138,27 @@ impl Api {
         Ok(v["devices"].as_array().map(|a| a.iter().map(|d| Device { id: s(d, "device_id"), name: s(d, "name"), os: s(d, "os"), last_seen_at: s(d, "last_seen_at"), current: s(d, "device_id") == cur }).collect()).unwrap_or_default())
     }
     pub fn revoke_device(&self, id: &str) -> Result<()> { self.write_json(reqwest::Method::DELETE, &format!("/api/desktop/devices/{id}"), None).map(|_| ()) }
+    /// Give a computer of this person a new name. The name grammar lives on the server (the one
+    /// `clean` the pairing door uses), so the client sends what the person typed; the answer is
+    /// the name the server kept. An empty name after the grammar is `device_name_invalid` (422),
+    /// a computer that is not the caller's is `device_not_found` (404).
+    pub fn rename_device(&self, id: &str, name: &str) -> Result<String> {
+        let v = self.write_json(reqwest::Method::PATCH, &format!("/api/desktop/devices/{id}"), Some(&json!({ "name": name })))?;
+        Ok(s(&v["device"], "name"))
+    }
+    /// Whether the server's door knows how to rename computers. Older doors do not have the route:
+    /// they answer any `PATCH` with a plain 404 and no error code, while the door that knows it
+    /// answers `404 device_not_found` for an id that cannot exist. The probe names a device that is
+    /// never a real one, so it changes nothing anywhere; anything else (offline, 405, …) is an
+    /// error and the caller keeps the feature hidden until the door can be asked again.
+    pub fn device_rename_supported(&self) -> Result<bool> {
+        match self.rename_device(CAPABILITY_PROBE_DEVICE, "capability probe") {
+            Err(Error::Api { status: 404, code, .. }) => Ok(code == "device_not_found"),
+            Err(Error::Api { status: 405, .. }) => Ok(false),
+            Ok(_) => Ok(true), // cannot happen with a probe id; a door that accepts it has the route
+            Err(e) => Err(e),
+        }
+    }
     pub fn sign_out(&self) -> Result<()> { self.post_json("/api/desktop/signout", &json!({})).map(|_| ()) }
 
     // ---- listing
@@ -174,6 +197,7 @@ impl Api {
 
     // ---- bytes
     /// Sends a local file. `existing`: a new version of that file, guarded by the version the client last saw.
+    #[allow(clippy::too_many_arguments)] // the same upload address travels through all three senders below
     pub fn upload(&self, local: &Path, name: &str, media_type: &str, space_id: &str, folder: Option<&str>, existing: Option<(&str, i64)>, on_bytes: &mut dyn FnMut(u64)) -> Result<RemoteFile> {
         let size = std::fs::metadata(local)?.len();
         if size == 0 { return Err(Error::Api { status: 422, code: "empty_file".into(), message: "an empty file cannot be stored".into() }); }
@@ -181,6 +205,7 @@ impl Api {
         self.upload_parts(local, size, name, media_type, space_id, folder, existing, on_bytes)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn upload_small(&self, local: &Path, name: &str, media_type: &str, space_id: &str, folder: Option<&str>, existing: Option<(&str, i64)>, on_bytes: &mut dyn FnMut(u64)) -> Result<RemoteFile> {
         let bytes = std::fs::read(local)?;
         let mut q: Vec<(&str, String)> = vec![("name", name.to_string()), ("type", media_type.to_string()), ("space_id", space_id.to_string())];

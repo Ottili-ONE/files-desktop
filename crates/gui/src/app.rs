@@ -9,6 +9,7 @@ use ottili_files_core::api::{Api, Device, Space};
 use ottili_files_core::backup;
 use ottili_files_core::config::{Env, Paths, Settings};
 use ottili_files_core::daemon::{self, Command, Handle, Status, Update};
+use ottili_files_core::error::Error;
 use ottili_files_core::fmt;
 use ottili_files_core::i18n::{self, Lang};
 use ottili_files_core::secrets::TokenStore;
@@ -40,10 +41,14 @@ enum Msg {
     Login(Result<(), LoginFailure>),
     Devices(Result<Vec<Device>, String>),
     Spaces(Result<Vec<Space>, String>),
+    /// The door answered the rename capability probe: true when it knows the route.
+    RenameCapable(bool),
+    /// A rename finished: the name the server kept, or why it refused.
+    Renamed(Result<String, Error>),
     SignedOut,
 }
 
-struct Login { cancel: Arc<AtomicBool>, url: Arc<Mutex<String>> }
+struct Login { cancel: Arc<AtomicBool>, url: Arc<Mutex<String>>, browser_failed: Arc<AtomicBool> }
 
 struct App {
     env: Env,
@@ -65,6 +70,11 @@ struct App {
     onboarding: RefCell<Option<OnboardingWindow>>,
     login: RefCell<Option<Login>>,
     spaces: RefCell<Vec<Space>>,
+    /// The last device list from the server: the account line and the rename box read their names from it.
+    devices: RefCell<Vec<Device>>,
+    /// `None`: the door has not answered the rename probe yet (or could not be asked); the
+    /// feature stays hidden until it says yes.
+    rename_ok: Cell<Option<bool>>,
     suggestions: Rc<VecModel<SuggestRow>>,
     background: bool,
     ticks: Cell<u32>,
@@ -76,8 +86,9 @@ pub fn run(opts: Options) -> i32 {
     let mut settings = Settings::load(&paths.settings_file());
     if !settings.onboarded && !settings.paused {
         // Nothing may sync to a default folder before the person has chosen one.
+        let base = settings.clone();
         settings.paused = true;
-        let _ = settings.save(&paths.settings_file());
+        let _ = ottili_files_core::config::save_merged(&paths.settings_file(), &base, &settings);
     }
     let code = opts.lang.clone().or_else(|| settings.language.clone()).unwrap_or_default();
     let lang: Shared = Rc::new(Cell::new(Lang::from_setting(&code)));
@@ -101,11 +112,18 @@ pub fn run(opts: Options) -> i32 {
         onboarding: RefCell::new(None),
         login: RefCell::new(None),
         spaces: RefCell::new(vec![]),
+        devices: RefCell::new(vec![]),
+        rename_ok: Cell::new(None),
         suggestions: Rc::new(VecModel::default()),
         background: opts.background,
         ticks: Cell::new(0),
     });
     app.load_activity();
+
+    // A settings file that could not be read means the run started from the defaults: say so once,
+    // instead of letting every choice look reset without explanation. The broken file itself is
+    // kept beside it as a .toml.bak copy, so nothing is lost.
+    if !opts.background && ottili_files_core::config::settings_file_was_broken() { app.warn(&app.l().t("settings_broken")); }
 
     if !settings.onboarded { app.show_onboarding(false); } else if !app.background { app.show_panel(); }
     if settings.onboarded { app.link_shell(&settings.effective_sync_root(app.env)); }
@@ -130,11 +148,14 @@ impl App {
     fn api(&self) -> Option<Api> { self.token().map(|t| Api::new(&self.env.base_url(), &t)) }
     fn send(&self, c: Command) { if let Some(d) = self.daemon.borrow().as_ref() { d.send(c); } }
 
-    /// Change settings on disk and make the worker pick them up right away.
+    /// Change settings on disk and make the worker pick them up right away. The write merges on
+    /// top of the file as it is now, so a change made by the CLI or the daemon in the meantime
+    /// is kept instead of overwritten.
     fn edit(&self, f: impl FnOnce(&mut Settings)) {
         let mut s = self.settings();
+        let base = s.clone();
         f(&mut s);
-        let _ = s.save(&self.paths.settings_file());
+        let _ = ottili_files_core::config::save_merged(&self.paths.settings_file(), &base, &s);
         self.send(Command::Reload);
     }
 
@@ -220,6 +241,8 @@ impl App {
         if let (Some(w), Some(l)) = (self.onboarding.borrow().as_ref(), self.login.borrow().as_ref()) {
             let url = l.url.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if !url.is_empty() && &*w.get_signin_url() != url.as_str() { w.set_signin_url(url.into()); }
+            // The system said no to the browser: say so, instead of letting "waiting in the browser" stand alone.
+            if l.browser_failed.load(Ordering::SeqCst) && w.get_signin_browser() { w.set_signin_browser(false); }
         }
 
         while let Ok(c) = self.tray_rx.try_recv() { self.on_tray(c); }
@@ -230,7 +253,7 @@ impl App {
             if self.settings().onboarded { self.show_panel(); } else { self.show_onboarding(false); }
         }
         // "5 min ago" must keep moving even when nothing else happens
-        if changed || n % 40 == 0 { self.refresh(); }
+        if changed || n.is_multiple_of(40) { self.refresh(); }
     }
 
     fn refresh(&self) {
@@ -268,7 +291,7 @@ impl App {
         match c {
             Cmd::Open => self.show_panel(),
             Cmd::OpenFolder => self.open_folder(),
-            Cmd::OpenWeb => sys::open_url(&self.env.base_url()),
+            Cmd::OpenWeb => { sys::open_url(&self.env.base_url()); }
             Cmd::TogglePause => self.toggle_pause(),
             Cmd::SyncNow => self.send(Command::SyncNow),
             Cmd::SignIn => self.sign_in(),
@@ -281,15 +304,38 @@ impl App {
         match m {
             Msg::Login(res) => self.login_finished(res),
             Msg::Devices(res) => {
+                let devices = res.unwrap_or_default();
+                *self.devices.borrow_mut() = devices.clone();
                 if let Some(w) = self.settings_win.borrow().as_ref() {
-                    let rows = res.unwrap_or_default().into_iter().map(|d| self.device_row(d)).collect::<Vec<_>>();
+                    let rows = devices.into_iter().map(|d| self.device_row(d)).collect::<Vec<_>>();
                     w.set_devices(ModelRc::new(VecModel::from(rows)));
+                    self.fill_settings(w); // the account line shows this computer's name as the server knows it
                 }
             }
             Msg::Spaces(res) => {
                 *self.spaces.borrow_mut() = res.unwrap_or_default();
                 if let Some(w) = self.settings_win.borrow().as_ref() { self.fill_spaces(w); }
             }
+            Msg::RenameCapable(ok) => {
+                self.rename_ok.set(Some(ok));
+                if let Some(w) = self.settings_win.borrow().as_ref() { self.fill_settings(w); }
+            }
+            Msg::Renamed(res) => match res {
+                Ok(_name) => { self.stop_renaming(); self.reload_devices(); }
+                Err(e) => match &e {
+                    // The computer is gone (removed somewhere else): show the list as it is now.
+                    Error::Api { status: 404, code, .. } if code == "device_not_found" => { self.stop_renaming(); self.reload_devices(); }
+                    // The door does not know the route after all: hide the feature, quietly.
+                    Error::Api { status: 404 | 405, .. } => {
+                        self.rename_ok.set(Some(false));
+                        self.stop_renaming();
+                        if let Some(w) = self.settings_win.borrow().as_ref() { self.fill_settings(w); }
+                    }
+                    // A name the door's grammar refuses: keep the line open so it can be fixed.
+                    Error::Api { status: 422, .. } => self.warn(&self.l().t("err_device_name_invalid")),
+                    other => self.warn(&other.describe(&self.l())),
+                },
+            },
             Msg::SignedOut => {
                 if let Some(w) = self.settings_win.borrow().as_ref() { self.fill_settings(w); }
                 self.model.borrow_mut().status = Status::SignedOut;
@@ -329,12 +375,14 @@ impl App {
         if let Some(old) = self.login.borrow_mut().take() { old.cancel.store(true, Ordering::SeqCst); }
         let cancel = Arc::new(AtomicBool::new(false));
         let url = Arc::new(Mutex::new(String::new()));
-        *self.login.borrow_mut() = Some(Login { cancel: cancel.clone(), url: url.clone() });
-        if let Some(w) = self.onboarding.borrow().as_ref() { w.set_signin(1); w.set_signin_error("".into()); }
+        let browser_failed = Arc::new(AtomicBool::new(false));
+        *self.login.borrow_mut() = Some(Login { cancel: cancel.clone(), url: url.clone(), browser_failed: browser_failed.clone() });
+        if let Some(w) = self.onboarding.borrow().as_ref() { w.set_signin(1); w.set_signin_error("".into()); w.set_signin_browser(true); }
         let (env, paths, lang, tx) = (self.env, self.paths.clone(), self.l(), self.msg_tx.clone());
         let device = self.settings().device_name;
         std::thread::spawn(move || {
-            let open = |u: &str| { *url.lock().unwrap() = u.to_string(); sys::open_url(u); };
+            let failed = browser_failed.clone();
+            let open = move |u: &str| { *url.lock().unwrap() = u.to_string(); if !sys::open_url(u) { failed.store(true, Ordering::SeqCst); } };
             let res = service::login(env, &paths, &device, &lang, Duration::from_secs(600), &|| cancel.load(Ordering::SeqCst), &open);
             let _ = tx.send(Msg::Login(res.map(|_| ())));
         });
@@ -529,7 +577,7 @@ impl App {
         w.set_mark(self.mark.clone());
         let app = self.clone();
         w.on_open_folder({ let app = app.clone(); move || app.open_folder() });
-        w.on_open_web({ let app = app.clone(); move || sys::open_url(&app.env.base_url()) });
+        w.on_open_web({ let app = app.clone(); move || { sys::open_url(&app.env.base_url()); } });
         w.on_sync_now({ let app = app.clone(); move || app.send(Command::SyncNow) });
         w.on_toggle_pause({ let app = app.clone(); move || app.toggle_pause() });
         w.on_open_settings({ let app = app.clone(); move || app.show_settings() });
@@ -561,11 +609,18 @@ impl App {
         let _ = w.show();
     }
 
-    /// Computers and spaces come from the server, so they load in the background.
+    /// Computers and spaces come from the server, so they load in the background. The rename
+    /// capability is asked once per run: a door that does not know the route is answered with a
+    /// plain 404, and the feature stays hidden for the whole run.
     fn load_remote(&self) {
         let Some(api) = self.api() else { return };
+        let probe = self.rename_ok.get().is_none();
         let tx = self.msg_tx.clone();
         std::thread::spawn(move || {
+            if probe {
+                // Offline or another refusal is not "unsupported": leave the question open and ask again later.
+                if let Ok(supported) = api.device_rename_supported() { let _ = tx.send(Msg::RenameCapable(supported)); }
+            }
             let _ = tx.send(Msg::Devices(api.devices().map_err(|e| e.to_string())));
             let _ = tx.send(Msg::Spaces(api.overview(None).map(|o| o.spaces).map_err(|e| e.to_string())));
         });
@@ -575,6 +630,20 @@ impl App {
         let lang = self.l();
         let seen = chrono::DateTime::parse_from_rfc3339(&d.last_seen_at).map(|t| fmt::ago(&lang, t.timestamp(), now_secs())).unwrap_or_default();
         DeviceRow { id: d.id.into(), name: d.name.into(), os: d.os.into(), seen: seen.into(), current: d.current }
+    }
+
+    /// Close the rename line, wherever it is.
+    fn stop_renaming(&self) {
+        if let Some(w) = self.settings_win.borrow().as_ref() { w.set_renaming_id("".into()); }
+    }
+
+    /// Ask the server for the computer list again, after a rename or a removal changed it.
+    fn reload_devices(&self) {
+        let Some(api) = self.api() else { return };
+        let tx = self.msg_tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Devices(api.devices().map_err(|e| e.to_string())));
+        });
     }
 
     fn fill_spaces(&self, w: &SettingsWindow) {
@@ -592,7 +661,13 @@ impl App {
         w.set_staging(self.staging());
         let signed_in = self.token().is_some();
         w.set_signed_in(signed_in);
-        w.set_account_line(format!("{} · {}", lang.t("account_signed_in"), s.device_name).into());
+        w.set_rename_supported(self.rename_ok.get() == Some(true));
+        // Signed in, the line shows this computer's name as the server knows it, so a rename is
+        // visible right away; signed out, it says so instead of claiming a session (view::account_line).
+        let shown = if signed_in {
+            self.devices.borrow().iter().find(|d| d.current).map(|d| d.name.clone()).unwrap_or_else(|| s.device_name.clone())
+        } else { s.device_name.clone() };
+        w.set_account_line(view::account_line(signed_in, &shown, &lang).into());
         w.set_sync_folder(s.effective_sync_root(self.env).to_string_lossy().to_string().into());
         self.fill_spaces(w);
         let names = backup::display_names(&s.backups);
@@ -640,12 +715,45 @@ impl App {
             app.send(Command::Reload);
         } });
         w.on_sign_in({ let app = app.clone(); move || app.sign_in() });
-        w.on_remove_device({ let app = app.clone(); move |id| {
+        w.on_remove_start({ let weak = weak.clone(); move |id| {
+            let Some(w) = weak.upgrade() else { return };
+            w.set_removing_id(id);
+        } });
+        w.on_remove_cancel({ let weak = weak.clone(); move || {
+            if let Some(w) = weak.upgrade() { w.set_removing_id("".into()); }
+        } });
+        w.on_remove_confirm({ let (app, weak) = (app.clone(), weak.clone()); move |id| {
+            if let Some(w) = weak.upgrade() { w.set_removing_id("".into()); }
+            // This computer's own row never offers Remove, and a stray call for it would sign this
+            // computer out: it is ignored rather than obeyed.
+            if app.devices.borrow().iter().any(|d| d.id == id.as_str() && d.current) { return; }
             let (Some(api), tx) = (app.api(), app.msg_tx.clone()) else { return };
             let id = id.to_string();
             std::thread::spawn(move || {
                 let _ = api.revoke_device(&id);
+                // The door's list is the truth afterwards: whatever happened to the request, the
+                // window shows the computers that are really there.
                 let _ = tx.send(Msg::Devices(api.devices().map_err(|e| e.to_string())));
+            });
+        } });
+        w.on_rename_start({ let (app, weak) = (app.clone(), weak.clone()); move |id| {
+            let Some(w) = weak.upgrade() else { return };
+            let name = app.devices.borrow().iter().find(|d| d.id == id.as_str()).map(|d| d.name.clone()).unwrap_or_default();
+            w.set_rename_text(name.into());
+            w.set_renaming_id(id);
+        } });
+        w.on_rename_cancel({ let (app, weak) = (app.clone(), weak.clone()); move || {
+            if let Some(w) = weak.upgrade() { w.set_renaming_id("".into()); }
+            let _ = app;
+        } });
+        w.on_rename_commit({ let (app, weak) = (app.clone(), weak.clone()); move || {
+            let (Some(api), Some(w), tx) = (app.api(), weak.upgrade(), app.msg_tx.clone()) else { return };
+            let id = w.get_renaming_id().to_string();
+            if id.is_empty() { return; }
+            let name = w.get_rename_text().trim().to_string();
+            if name.is_empty() { w.set_renaming_id("".into()); return; } // an empty line is a quiet cancel
+            std::thread::spawn(move || {
+                let _ = tx.send(Msg::Renamed(api.rename_device(&id, &name).map(|_| name)));
             });
         } });
         w.on_move_folder({ let (app, weak) = (app.clone(), weak.clone()); move || {
@@ -727,5 +835,403 @@ impl App {
     /// Sidebar entry and folder picture; best effort, the folder works without them.
     fn link_shell(&self, root: &Path) {
         if let Err(e) = shell::link(self.env, &self.paths, root) { eprintln!("Ottili Files: file manager integration: {e}"); }
+    }
+}
+
+// ───────────────────────────── headless E2E driver ─────────────────────────────
+
+/// Drives the real settings window — the same `App`, the same Slint callbacks, the same message
+/// pump — headlessly against a live Files BFF, to prove the device flows (rename, remove) end to
+/// end with a person's window rather than a CLI command. Only built with `--features e2e`; it
+/// never enters a shipping binary.
+///
+/// A "flow" is one `scenario_*` function plus one line in [`scenarios`]; `OTTILI_E2E_SCENARIO`
+/// picks one by name. The run is configured through the environment (see `run`); every check
+/// appends one JSON line `{id, what, expect, actual, pass}` to `OTTILI_E2E_OUT` and to stdout —
+/// the same shape the CLI E2E records, so one tool reads both.
+#[cfg(feature = "e2e")]
+pub mod e2e {
+    use super::*;
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::{Platform, WindowAdapter};
+    use slint::PlatformError;
+
+    /// A windowing system that needs no display: windows exist, properties move, nothing draws.
+    struct Headless;
+    impl Platform for Headless {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+        }
+    }
+
+    /// The record of one run, in the shape of the CLI E2E's results file.
+    struct Rec { file: Option<std::fs::File>, passed: usize, total: usize }
+
+    fn jstr(s: &str) -> String {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+
+    impl Rec {
+        fn new(path: Option<&str>) -> Rec {
+            let file = path.and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok());
+            Rec { file, passed: 0, total: 0 }
+        }
+
+        fn record(&mut self, id: &str, what: &str, expect: &str, actual: &str, pass: bool) {
+            self.total += 1;
+            if pass { self.passed += 1; }
+            let line = format!(r#"{{"id":{},"what":{},"expect":{},"actual":{},"pass":{}}}"#, jstr(id), jstr(what), jstr(expect), jstr(actual), pass);
+            println!("{line}");
+            if let Some(f) = &mut self.file {
+                use std::io::Write;
+                let _ = writeln!(f, "{line}");
+            }
+            eprintln!("{} {id} — {what} (actual: {actual})", if pass { "PASS" } else { "FAIL" });
+        }
+
+        fn summary(&self) -> i32 {
+            eprintln!("{}/{} checks passed", self.passed, self.total);
+            if self.total > 0 && self.passed == self.total { 0 } else { 1 }
+        }
+    }
+
+    /// Drains the app's message pump — the very pump its timer drives in a real run — until
+    /// `cond` holds or the deadline passes. Returns whether `cond` ever held. Generic over the
+    /// window so every flow (and any future one) drives its own window through the same pump.
+    fn pump<W>(app: &Rc<App>, w: &W, secs: f64, cond: impl Fn(&W) -> bool) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs_f64(secs);
+        loop {
+            app.tick();
+            if cond(w) { return true; }
+            if std::time::Instant::now() >= deadline { return false; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Lets the pump run for a while with nothing to wait for: gives background answers a
+    /// chance to arrive before a check declares that nothing happened.
+    fn settle<W>(app: &Rc<App>, w: &W, secs: f64) { pump(app, w, secs, |_| false); }
+
+    fn rows(w: &SettingsWindow) -> Vec<DeviceRow> {
+        let m = w.get_devices();
+        (0..m.row_count()).filter_map(|i| m.row_data(i)).collect()
+    }
+
+    fn current_row(w: &SettingsWindow) -> Option<DeviceRow> { rows(w).into_iter().find(|r| r.current) }
+
+    /// What the door holds right now, asked with the app's own token — the server's truth, not
+    /// the window's idea of it. The refusal travels with the answer: an empty list from a healthy
+    /// token and an empty list from a token the door refuses look the same in a bare Vec, and
+    /// during the first remove-flow runs they meant completely different things.
+    fn door_state(app: &App) -> (Vec<(String, String, bool)>, Option<String>) {
+        let Some(api) = app.api() else { return (vec![], Some("this profile has no API".into())) };
+        match api.devices() {
+            Ok(ds) => (ds.into_iter().map(|d| (d.id, d.name, d.current)).collect(), None),
+            Err(e) => (vec![], Some(e.to_string())),
+        }
+    }
+
+    /// The refusal, for a check's `actual` line: nothing when the door answered, the reason when
+    /// it did not.
+    fn door_refusal(refused: &Option<String>) -> String {
+        refused.as_ref().map(|why| format!(", door refused the app's own token: {why}")).unwrap_or_default()
+    }
+
+    /// Builds the app exactly like `run` does, minus the parts that need a desktop: no sync
+    /// worker, no tray icon. The windows, the message pump and the door traffic are the real ones.
+    fn build() -> Option<Rc<App>> {
+        let env = Env::Prod;
+        let paths = Paths::for_env(env).ok()?;
+        let settings = Settings::load(&paths.settings_file());
+        let lang: Shared = Rc::new(Cell::new(Lang::from_setting(&settings.language.clone().unwrap_or_default())));
+        let (tray_tx, tray_rx) = channel();
+        let (msg_tx, msg_rx) = channel();
+        Some(Rc::new(App {
+            env,
+            lang,
+            rev: Cell::new(1),
+            mark: icon::image(128, Badge::None),
+            daemon: RefCell::new(None),
+            model: RefCell::new(view::Model::default()),
+            store: Store::open(&paths.state_db()).ok(),
+            paths,
+            tray: RefCell::new(None),
+            tray_tried: Cell::new(true), // no tray on a headless run: the window is the only way in
+            tray_tx, tray_rx, msg_tx, msg_rx,
+            panel: RefCell::new(None),
+            settings_win: RefCell::new(None),
+            onboarding: RefCell::new(None),
+            login: RefCell::new(None),
+            spaces: RefCell::new(vec![]),
+            devices: RefCell::new(vec![]),
+            rename_ok: Cell::new(None),
+            suggestions: Rc::new(VecModel::default()),
+            background: false,
+            ticks: Cell::new(0),
+        }))
+    }
+
+    /// The new door: everything a person can do with the rename line, done through the window.
+    fn scenario_rename(app: &Rc<App>, w: &SettingsWindow, rec: &mut Rec) {
+        let lang = app.l();
+        let token = app.token().unwrap_or_default(); // kept to prove the door forgets it after sign-out
+
+        // S1 — the door answers the capability probe and the feature appears.
+        let asked = pump(app, w, 20.0, |w| w.get_rename_supported());
+        rec.record("gui-S1", "the settings window learns the door can rename", "Rename offered after the probe",
+            if asked { "Rename offered after the probe" } else { "the probe never said yes in 20s" }, asked);
+
+        // S2 — the computer list arrives and marks this computer.
+        let listed = pump(app, w, 20.0, |w| !rows(w).is_empty());
+        let all = rows(w);
+        rec.record("gui-S2", "the computer list arrives and marks this computer", "rows present, exactly one current",
+            &format!("{} rows, current: {:?}", all.len(), current_row(w).map(|r| r.name.to_string())),
+            listed && all.iter().filter(|r| r.current).count() == 1);
+        let Some(cur) = current_row(w) else { return };
+        let cur_id = cur.id.to_string();
+        let cur_name = cur.name.to_string();
+        let Some(other) = rows(w).into_iter().find(|r| !r.current) else {
+            rec.record("gui-S2b", "a second computer to rename exists", "another row in the list", "only this computer", false);
+            return;
+        };
+        let other_id = other.id.to_string();
+        let other_name = other.name.to_string();
+
+        // S3 — the account line names this computer as the server knows it.
+        let line = w.get_account_line().to_string();
+        let want = format!("{} · {}", lang.t("account_signed_in"), cur_name);
+        rec.record("gui-S3", "the account line shows this computer's server-side name", &want, &line, line == want);
+
+        // S4 — rename this computer through the window: prefill, type, save; list, line and door agree.
+        w.invoke_rename_start(cur_id.clone().into());
+        let opened = w.get_renaming_id().as_str() == cur_id.as_str() && w.get_rename_text().as_str() == cur_name.as_str();
+        rec.record("gui-S4-open", "starting a rename opens the line prefilled with the current name", "line open, text prefilled",
+            &format!("renaming_id={:?} text={:?}", w.get_renaming_id().to_string(), w.get_rename_text().to_string()), opened);
+        w.set_rename_text("Renamed in GUI".into());
+        w.invoke_rename_commit();
+        let shown = pump(app, w, 20.0, |w| rows(w).iter().any(|r| r.id.as_str() == cur_id && r.name.as_str() == "Renamed in GUI"));
+        let closed = w.get_renaming_id().to_string().is_empty();
+        let (ds, refused) = door_state(app);
+        let door = ds.into_iter().find(|(id, _, _)| *id == cur_id).map(|(_, n, _)| n);
+        rec.record("gui-S4", "saving a new name reaches the door and the list", "list and door both say “Renamed in GUI”, line closed",
+            &format!("list: {}, door: {:?}, closed: {}{}", shown, door, closed, door_refusal(&refused)), shown && closed && door.as_deref() == Some("Renamed in GUI"));
+        let line = w.get_account_line().to_string();
+        rec.record("gui-S4-line", "the account line follows the rename right away", "the new name on the line",
+            &line, line == format!("{} · Renamed in GUI", lang.t("account_signed_in")));
+
+        // S5 — rename ANOTHER computer of the same person through the same window.
+        w.invoke_rename_start(other_id.clone().into());
+        let pre = w.get_rename_text().as_str() == other_name.as_str();
+        w.set_rename_text("GUI Renamed Twin".into());
+        w.invoke_rename_commit();
+        let shown = pump(app, w, 20.0, |w| rows(w).iter().any(|r| r.id.as_str() == other_id && r.name.as_str() == "GUI Renamed Twin"));
+        let (ds, refused) = door_state(app);
+        let door = ds.into_iter().find(|(id, _, _)| *id == other_id).map(|(_, n, _)| n);
+        rec.record("gui-S5", "another computer of the same person can be renamed from this window", "list and door both say “GUI Renamed Twin”",
+            &format!("prefill ok: {}, list: {}, door: {:?}{}", pre, shown, door, door_refusal(&refused)), pre && shown && door.as_deref() == Some("GUI Renamed Twin"));
+
+        // S6 — an empty line is a quiet cancel: no request, no error, the line just closes.
+        w.invoke_rename_start(other_id.clone().into());
+        w.set_rename_text("   ".into());
+        w.invoke_rename_commit();
+        settle(app, w, 0.5);
+        let closed = w.get_renaming_id().to_string().is_empty();
+        let (ds, refused) = door_state(app);
+        let door = ds.into_iter().find(|(id, _, _)| *id == other_id).map(|(_, n, _)| n);
+        rec.record("gui-S6", "an empty line cancels quietly and changes nothing", "line closed, door name untouched",
+            &format!("closed: {}, door: {:?}{}", closed, door, door_refusal(&refused)), closed && door.as_deref() == Some("GUI Renamed Twin"));
+
+        // S7 — cancel closes the line without asking the door.
+        w.invoke_rename_start(other_id.clone().into());
+        w.invoke_rename_cancel();
+        settle(app, w, 0.3);
+        let closed = w.get_renaming_id().to_string().is_empty();
+        rec.record("gui-S7", "cancel closes the rename line", "line closed", &format!("closed: {closed}"), closed);
+
+        // S8 — a name the door's grammar refuses keeps the line open for a fix (422).
+        w.invoke_rename_start(other_id.clone().into());
+        w.set_rename_text("<>>".into());
+        w.invoke_rename_commit();
+        settle(app, w, 3.0);
+        let open = w.get_renaming_id().as_str() == other_id.as_str();
+        let (ds, refused) = door_state(app);
+        let door = ds.into_iter().find(|(id, _, _)| *id == other_id).map(|(_, n, _)| n);
+        w.invoke_rename_cancel();
+        rec.record("gui-S8", "a refused name (422) keeps the line open and changes nothing", "line stays open, door name untouched",
+            &format!("open: {}, door: {:?}{}", open, door, door_refusal(&refused)), open && door.as_deref() == Some("GUI Renamed Twin"));
+
+        // S9 — signing out through the window ends the session honestly: the flag flips, the
+        // token file goes, the door forgets the token, and the account line stops claiming a
+        // session that is not there.
+        w.invoke_sign_out();
+        let out = pump(app, w, 10.0, |w| !w.get_signed_in());
+        let token_gone = app.token().is_none();
+        let refused = Api::new(&app.env.base_url(), &token).devices().is_err();
+        let line = w.get_account_line().to_string();
+        rec.record("gui-S9", "signing out through the window ends the session honestly", "flag off, token file gone, door refuses the old token, line says “Not signed in”",
+            &format!("flag: {}, token file: {}, door refuses: {}, line: {:?}", out, token_gone, refused, line),
+            out && token_gone && refused && line == lang.t("account_signed_out"));
+    }
+
+    /// The old door (no rename route): the probe says no, the feature stays hidden, and the rest
+    /// of the window keeps working.
+    fn scenario_old_door(app: &Rc<App>, w: &SettingsWindow, rec: &mut Rec) {
+        let settled = pump(app, w, 20.0, |w| app.rename_ok.get().is_some() && !rows(w).is_empty());
+        let ok = app.rename_ok.get();
+        let offered = w.get_rename_supported();
+        let n = rows(w).len();
+        rec.record("gui-O1", "an old door (no rename route) keeps the feature hidden", "probe answered false, nothing offered",
+            &format!("probe: {ok:?}, offered: {offered}, rows: {n}"), settled && ok == Some(false) && !offered && n > 0);
+        // The probe changes nothing anywhere: the computer still carries its paired name.
+        let cur = current_row(w);
+        let want = app.settings().device_name.clone();
+        rec.record("gui-O2", "the probe leaves the computer's name alone", "the paired name, untouched",
+            &format!("{:?}", cur.as_ref().map(|r| r.name.to_string())), cur.as_ref().is_some_and(|r| r.name.as_str() == want));
+    }
+
+    /// The removal flow: a computer leaves the account through the window's own Remove button —
+    /// the confirm line, the cancel, the door's list afterwards, and (when the runner hands over
+    /// a peer token) the removed computer's own token being refused. Removal knows nothing about
+    /// the rename probe, so the same flow runs against old and new doors alike.
+    ///
+    /// Optional environment, on top of the shared ones:
+    /// - `OTTILI_E2E_PEER_NAME`: the name of the computer to remove (else any computer that is
+    ///   not this one);
+    /// - `OTTILI_E2E_PEER_TOKEN_FILE`: where that computer's own token lives, to prove the door
+    ///   refuses it afterwards.
+    fn scenario_remove(app: &Rc<App>, w: &SettingsWindow, rec: &mut Rec) {
+        // R1 — precondition: this computer and at least one other.
+        let listed = pump(app, w, 20.0, |w| rows(w).len() >= 2);
+        let all = rows(w);
+        rec.record("gui-R1", "the computer list holds this computer and another", "at least two rows, exactly one current",
+            &format!("{} rows, current: {:?}", all.len(), current_row(w).map(|r| r.name.to_string())),
+            listed && all.iter().filter(|r| r.current).count() == 1);
+        if current_row(w).is_none() { return; }
+        // The row to remove: the peer the runner named when it knows one, else any other.
+        let peer_name = std::env::var("OTTILI_E2E_PEER_NAME").ok();
+        let target = all.iter()
+            .find(|r| !r.current && peer_name.as_deref().is_none_or(|n| r.name.as_str() == n))
+            .or_else(|| all.iter().find(|r| !r.current));
+        let Some(target) = target else {
+            rec.record("gui-R1b", "a second computer to remove exists", "another row in the list", "only this computer", false);
+            return;
+        };
+        let target_id = target.id.to_string();
+        let has_id = |ds: &[(String, String, bool)]| ds.iter().any(|(id, _, _)| *id == target_id);
+
+        // R2 — Remove opens the confirm line on that row; nothing has happened at the door yet.
+        w.invoke_remove_start(target_id.clone().into());
+        let opened = w.get_removing_id().as_str() == target_id.as_str();
+        rec.record("gui-R2", "Remove opens a confirm line on the row", "confirm line open on that computer",
+            &format!("removing_id={:?}", w.get_removing_id().to_string()), opened);
+
+        // R3 — cancel closes the line and removes nothing.
+        w.invoke_remove_cancel();
+        settle(app, w, 0.3);
+        let closed = w.get_removing_id().to_string().is_empty();
+        let (ds, refused) = door_state(app);
+        rec.record("gui-R3", "cancel closes the confirm line and removes nothing", "line closed, the door still lists the computer",
+            &format!("closed: {}, door still has it: {}{}", closed, has_id(&ds), door_refusal(&refused)), closed && has_id(&ds));
+
+        // R4 — confirm: the door forgets the computer, and the window's list follows.
+        w.invoke_remove_start(target_id.clone().into());
+        w.invoke_remove_confirm(target_id.clone().into());
+        let gone = pump(app, w, 20.0, |w| !rows(w).iter().any(|r| r.id.as_str() == target_id));
+        let (ds, refused) = door_state(app);
+        rec.record("gui-R4", "confirming removes the computer from the door and the list", "the row is gone, the door no longer lists it",
+            &format!("list updated: {}, door still has it: {}{}", gone, has_id(&ds), door_refusal(&refused)), gone && !has_id(&ds));
+
+        // R5 — the removed computer's own token is refused: it must sign in again.
+        if let Ok(path) = std::env::var("OTTILI_E2E_PEER_TOKEN_FILE") {
+            if let Ok(token) = std::fs::read_to_string(&path) {
+                let refused = Api::new(&app.env.base_url(), token.trim()).devices().is_err();
+                rec.record("gui-R5", "the removed computer's own token is refused by the door", "the old token gets no answer",
+                    &format!("refused: {refused}"), refused);
+            }
+        }
+
+        // R6 — an id the door does not know is a quiet no-op: the list reloads, nothing else moves.
+        let before = rows(w).len();
+        w.invoke_remove_confirm("dev_does_not_exist".into());
+        settle(app, w, 3.0);
+        let after = rows(w).len();
+        rec.record("gui-R6", "removing an unknown computer changes nothing visible", "the list stands as it was",
+            &format!("rows before: {before}, after: {after}"), before == after && after > 0);
+    }
+
+    /// One flow: a name and the function that proves it through the settings window.
+    type Flow = fn(&Rc<App>, &SettingsWindow, &mut Rec);
+
+    /// The flows this driver knows how to prove. Adding a flow = one `scenario_*` function plus
+    /// one line here; `OTTILI_E2E_SCENARIO` picks one by name.
+    fn scenarios() -> Vec<(&'static str, Flow)> {
+        vec![
+            ("rename", scenario_rename),
+            ("old-door", scenario_old_door),
+            ("remove", scenario_remove),
+        ]
+    }
+
+    /// Entry point of the `ottili-files-gui-e2e` binary. Environment:
+    /// - `OTTILI_FILES_HOME` (required): the profile to drive; it should already hold a paired
+    ///   token, or `OTTILI_E2E_TOKEN_FILE` names one to seed.
+    /// - `OTTILI_FILES_URL` (required): the door under test.
+    /// - `OTTILI_E2E_SCENARIO`: which flow to prove — see [`scenarios`] (`rename` is the default).
+    /// - `OTTILI_E2E_OUT` (optional): where to append the JSONL record.
+    /// - `OTTILI_E2E_PEER_NAME` / `OTTILI_E2E_PEER_TOKEN_FILE` (optional): for the `remove` flow.
+    pub fn run() -> i32 {
+        let scenario = std::env::var("OTTILI_E2E_SCENARIO").unwrap_or_else(|_| "rename".into());
+        let token_file = std::env::var("OTTILI_E2E_TOKEN_FILE").ok();
+        let out = std::env::var("OTTILI_E2E_OUT").ok();
+        let mut rec = Rec::new(out.as_deref());
+        if std::env::var("OTTILI_FILES_HOME").is_err() || std::env::var("OTTILI_FILES_URL").is_err() {
+            rec.record("gui-env", "the run needs OTTILI_FILES_HOME and OTTILI_FILES_URL", "both set", "missing", false);
+            return rec.summary();
+        }
+        let Some((_, flow)) = scenarios().into_iter().find(|(name, _)| *name == scenario) else {
+            let known: Vec<&str> = scenarios().into_iter().map(|(name, _)| name).collect();
+            rec.record("gui-scenario", "OTTILI_E2E_SCENARIO names a flow this driver knows", &known.join(", "), &scenario, false);
+            return rec.summary();
+        };
+        slint::platform::set_platform(Box::new(Headless)).expect("headless platform");
+        let Some(app) = build() else {
+            rec.record("gui-build", "the app builds headlessly", "an app", "no data folder", false);
+            return rec.summary();
+        };
+        // The token: seeded from a file when the store is empty (the E2E script pairs first, so
+        // the store usually already holds one).
+        if app.token().is_none() {
+            let Some(tf) = token_file.filter(|p| !p.is_empty()) else {
+                rec.record("gui-token", "a paired token is available", "a token in the store or OTTILI_E2E_TOKEN_FILE", "neither", false);
+                return rec.summary();
+            };
+            let Ok(token) = std::fs::read_to_string(&tf) else {
+                rec.record("gui-token", "the token file can be read", "the token", "unreadable", false);
+                return rec.summary();
+            };
+            if TokenStore::new(app.env, &app.paths).set(token.trim()).is_err() {
+                rec.record("gui-token", "the token can be seeded", "stored", "refused", false);
+                return rec.summary();
+            }
+        }
+        // The run drives the settings window, so the profile counts as set up; desktop extras
+        // stay off — a headless window must not pop dialogs at nobody.
+        app.edit(|s| { s.onboarded = true; s.notifications = false; });
+        app.show_settings();
+        let w = { let slot = app.settings_win.borrow(); slot.as_ref().expect("settings window").clone_strong() };
+        flow(&app, &w, &mut rec);
+        rec.summary()
     }
 }

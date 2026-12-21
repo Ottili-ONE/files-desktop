@@ -8,17 +8,25 @@ This repository holds the **client only**. What a person may see, share or store
 contains no business logic and talks to the public Ottili Files API.
 
 Languages: English, Deutsch, Français, Español, Italiano, Nederlands, Português, Polski.
+What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
 ## Try it
 
-Download the build for your system from the latest release, unpack it and start `ottili-files-app`
-(`ottili-files-app.exe` on Windows). The first start walks you through sign-in (in your browser), the folder
-to sync and, optionally, folders to back up.
+Download the build for your system from the latest release:
+
+- **Linux:** `ottili-files_<ver>_amd64.deb` (Debian/Ubuntu; `sudo apt install ./…deb`) or the
+  `ottili-files-linux-….tar.gz` tarball (`sudo tar -xzf … -C /`), then start `ottili-files-app`.
+- **Windows:** `OttiliFiles-Setup-<ver>-x64.exe` (per-user, no admin rights needed) or the portable zip.
+- **macOS:** `OttiliFiles-<ver>-macos-arm64.dmg`, drag to Applications.
+
+The first start walks you through sign-in (in your browser), the folder to sync and, optionally,
+folders to back up.
 
 ```
 ottili-files-app --staging     use the staging server (files.staging.ottili.one), with its own folder and sign-in
 ottili-files-app --background  start without opening the status window
 ottili-files-app --lang de     force a language
+ottili-files-app --version     print the version
 ```
 
 `ottili-files` is the same engine as a command line tool (`login`, `status`, `sync`, `run`, `backup …`).
@@ -44,17 +52,23 @@ The CI runs this on Windows, macOS and Linux, so what you see is what ships.
   upload; you can choose to keep files in the backup after you delete them here. The settings show when each
   folder last backed up, and a desktop notification says when a backup finished.
 - Sign-in by pairing this computer through the browser (PKCE on a loopback address). The device token lives in the
-  system keychain (Windows, macOS) or in a private file (Linux). A device can be removed from the settings. If no
+  system keychain (Windows, macOS) or in a private file (Linux). A device can be renamed or removed from the settings
+  (or with `ottili-files device rename <name>`), when the server supports it; removing asks first — the row says what
+  it means and waits for an explicit yes. If no
   browser opens, the pairing address is shown in the window so you can type it into any browser.
 - Tray icon with status, start at sign-in, desktop notifications for "signed out", "many files removed",
   "a file was changed in two places" and "some files could not be synced". The panel shows when the server is
   not reachable, even while nothing is syncing.
 - A support log (`client.log`) in the data folder, written from the first line on, including panics.
+- A settings file that cannot be read never fails silently: the app says so, starts from its usual defaults, and
+  keeps a recovery copy (`settings.toml.bak`) next to the broken file.
 - File manager: a sidebar entry with the Ottili Files picture on Windows (like OneDrive) and Linux
   (Nautilus, Nemo, Thunar, Dolphin). macOS has no supported way to add a sidebar favourite from a program.
 
-## Known limits (version 0.1)
+## Known limits (version 0.2)
 
+- Renaming this computer does not move its backup folder: backups stay under `Computer backups/<old name>/` on the
+  server until that folder is created again under the new name.
 - No on-demand placeholders ("files on demand"): everything you sync is stored on the computer.
 - Empty files cannot be stored by the server yet and are skipped.
 - Windows and macOS builds are checked by automated builds and tests, but the interface has had less hands-on
@@ -76,6 +90,8 @@ If an older dependency does not support your Rust version, use `CARGO_RESOLVER_I
 Layout: `crates/core` (sync engine, API client, no UI), `crates/cli` (command line), `crates/gui` (Slint interface,
 tray, file manager integration). `cargo run -p ottili-files-gui --features headless --bin ottili-files-screenshots -- <dir> [lang]`
 draws every screen into PNG files.
+
+Releasing (artifacts, checklist, dry runs): see [RELEASE.md](RELEASE.md).
 
 ## Troubleshooting
 

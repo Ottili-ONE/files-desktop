@@ -39,7 +39,7 @@ pub fn languages() -> Vec<(&'static str, &'static str)> {
 /// Reduce `de-DE`, `de_AT.UTF-8`, `pt-BR` … to a shipped language code.
 pub fn normalize(tag: &str) -> Option<&'static str> {
     let primary = tag
-        .split(|c| c == '-' || c == '_' || c == '.' || c == '@')
+        .split(['-', '_', '.', '@'])
         .next()?
         .to_ascii_lowercase();
     CATALOGS.iter().map(|(c, _, _)| *c).find(|c| *c == primary)

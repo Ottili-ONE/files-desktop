@@ -20,11 +20,18 @@ name = "ottili-files-screenshots"
 path = "src/bin/screenshots.rs"
 required-features = ["headless"]
 
+[[bin]]
+name = "ottili-files-gui-e2e"
+path = "src/bin/gui_e2e.rs"
+required-features = ["e2e"]
+
 [features]
 # `native`: real windows through the operating system. `headless`: draws screens into PNG files (design review, tests).
+# `e2e`: the headless GUI E2E driver — the device flows proven through the real window (test tooling; never part of a shipping build).
 default = ["native"]
 native = ["slint/backend-winit"]
 headless = ["slint/unstable-fontique-011"]
+e2e = ["headless"]
 
 [dependencies]
 ottili-files-core = { path = "../core" }

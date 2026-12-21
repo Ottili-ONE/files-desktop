@@ -23,7 +23,9 @@ pub fn open_file(path: &Path) {
     let _ = Command::new("explorer").arg(path).spawn();
 }
 
-pub fn open_url(url: &str) { let _ = webbrowser::open(url); }
+/// True when a browser was started; false when the system said no, which the sign-in window
+/// then has to say out loud instead of pretending.
+pub fn open_url(url: &str) -> bool { webbrowser::open(url).is_ok() }
 
 /// The name of this operating system, as the server shows it in the list of computers.
 pub fn os_name() -> &'static str { std::env::consts::OS }

@@ -57,6 +57,13 @@ pub fn headline(status: &Status, lang: &Lang, now: i64) -> Headline {
     }
 }
 
+/// The account line of the settings window. Signed in, it shows this computer's name as the
+/// server knows it, so a rename is visible right away; signed out, it must not claim a session
+/// that is not there.
+pub fn account_line(signed_in: bool, shown: &str, lang: &Lang) -> String {
+    if signed_in { format!("{} · {}", lang.t("account_signed_in"), shown) } else { lang.t("account_signed_out") }
+}
+
 fn action_key(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "uploaded" => "act_uploaded",
@@ -112,12 +119,6 @@ pub fn activity_rows(items: &[ActivityItem], lang: &Lang, now: i64) -> Vec<Activ
     }).collect()
 }
 
-pub fn quota_text(q: &Quota, lang: &Lang) -> Option<(String, f32)> {
-    let limit = if q.hard_limit_bytes > 0 { q.hard_limit_bytes } else { q.soft_limit_bytes };
-    if limit == 0 { return None; }
-    Some((lang.tf("quota_used", &[("used", &fmt::bytes(q.used_bytes)), ("total", &fmt::bytes(limit))]), fmt::fraction(q.used_bytes, limit)))
-}
-
 pub fn fill_panel(w: &PanelWindow, m: &Model, lang: &Lang, staging: bool, now: i64) {
     let h = headline(&m.status, lang, now);
     w.set_staging(staging);
@@ -130,7 +131,7 @@ pub fn fill_panel(w: &PanelWindow, m: &Model, lang: &Lang, staging: bool, now: i
     w.set_held(m.held as i32);
     w.set_held_text(lang.tf("status_held", &[("count", &m.held.to_string())]).into());
     w.set_activity(ModelRc::new(VecModel::from(activity_rows(&m.activity, lang, now))));
-    match m.quota.as_ref().and_then(|q| quota_text(q, lang)) {
+    match m.quota.as_ref().and_then(|q| fmt::quota_line(q, lang)) {
         Some((text, fraction)) => { w.set_has_quota(true); w.set_quota_text(text.into()); w.set_quota_fraction(fraction); }
         None => w.set_has_quota(false),
     }
@@ -182,12 +183,16 @@ mod tests {
         assert_eq!(rows[3].detail.as_str(), "Will try again · just now");
     }
 
+    // The quota rule itself is `core::fmt::quota_line`, tested there; the window only calls it.
+
     #[test]
-    fn quota_prefers_the_hard_limit_and_hides_without_any() {
-        let q = |hard, soft| Quota { used_bytes: 500_000_000, soft_limit_bytes: soft, hard_limit_bytes: hard, max_file_bytes: 0, state: String::new() };
-        let (text, f) = quota_text(&q(2_000_000_000, 1_000_000_000), &en()).unwrap();
-        assert_eq!(text, "500 MB of 2.0 GB used");
-        assert!((f - 0.25).abs() < 1e-6);
-        assert!(quota_text(&q(0, 0), &en()).is_none());
+    fn the_account_line_never_claims_a_session_that_is_not_there() {
+        // Signed in: the name the server knows, so a rename shows up right away.
+        assert_eq!(account_line(true, "Anna's Laptop", &en()), "Signed in · Anna's Laptop");
+        // Signed out: an honest line, with no claim of a session and no leftover name.
+        let out = account_line(false, "Anna's Laptop", &en());
+        assert_eq!(out, "Not signed in");
+        assert!(!out.contains("Signed in"));
+        assert!(!out.contains("Anna's Laptop"));
     }
 }
