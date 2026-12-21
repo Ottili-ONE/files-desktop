@@ -841,13 +841,14 @@ impl App {
 // ───────────────────────────── headless E2E driver ─────────────────────────────
 
 /// Drives the real settings window — the same `App`, the same Slint callbacks, the same message
-/// pump — headlessly against a live Files BFF, to prove the device-rename flow end to end with a
-/// person's window rather than a CLI command. Only built with `--features e2e`; it never enters
-/// a shipping binary.
+/// pump — headlessly against a live Files BFF, to prove the device flows (rename, remove) end to
+/// end with a person's window rather than a CLI command. Only built with `--features e2e`; it
+/// never enters a shipping binary.
 ///
-/// The run is configured through the environment (see `run`); every check appends one JSON line
-/// `{id, what, expect, actual, pass}` to `OTTILI_E2E_OUT` and to stdout — the same shape the CLI
-/// E2E records, so one tool reads both.
+/// A "flow" is one `scenario_*` function plus one line in [`scenarios`]; `OTTILI_E2E_SCENARIO`
+/// picks one by name. The run is configured through the environment (see `run`); every check
+/// appends one JSON line `{id, what, expect, actual, pass}` to `OTTILI_E2E_OUT` and to stdout —
+/// the same shape the CLI E2E records, so one tool reads both.
 #[cfg(feature = "e2e")]
 pub mod e2e {
     use super::*;
@@ -907,8 +908,9 @@ pub mod e2e {
     }
 
     /// Drains the app's message pump — the very pump its timer drives in a real run — until
-    /// `cond` holds or the deadline passes. Returns whether `cond` ever held.
-    fn pump(app: &Rc<App>, w: &SettingsWindow, secs: f64, cond: impl Fn(&SettingsWindow) -> bool) -> bool {
+    /// `cond` holds or the deadline passes. Returns whether `cond` ever held. Generic over the
+    /// window so every flow (and any future one) drives its own window through the same pump.
+    fn pump<W>(app: &Rc<App>, w: &W, secs: f64, cond: impl Fn(&W) -> bool) -> bool {
         let deadline = std::time::Instant::now() + Duration::from_secs_f64(secs);
         loop {
             app.tick();
@@ -920,7 +922,7 @@ pub mod e2e {
 
     /// Lets the pump run for a while with nothing to wait for: gives background answers a
     /// chance to arrive before a check declares that nothing happened.
-    fn settle(app: &Rc<App>, w: &SettingsWindow, secs: f64) { pump(app, w, secs, |_| false); }
+    fn settle<W>(app: &Rc<App>, w: &W, secs: f64) { pump(app, w, secs, |_| false); }
 
     fn rows(w: &SettingsWindow) -> Vec<DeviceRow> {
         let m = w.get_devices();
@@ -930,10 +932,21 @@ pub mod e2e {
     fn current_row(w: &SettingsWindow) -> Option<DeviceRow> { rows(w).into_iter().find(|r| r.current) }
 
     /// What the door holds right now, asked with the app's own token — the server's truth, not
-    /// the window's idea of it.
-    fn door_names(app: &App) -> Vec<(String, String, bool)> {
-        let Some(api) = app.api() else { return vec![] };
-        api.devices().map(|ds| ds.into_iter().map(|d| (d.id, d.name, d.current)).collect()).unwrap_or_default()
+    /// the window's idea of it. The refusal travels with the answer: an empty list from a healthy
+    /// token and an empty list from a token the door refuses look the same in a bare Vec, and
+    /// during the first remove-flow runs they meant completely different things.
+    fn door_state(app: &App) -> (Vec<(String, String, bool)>, Option<String>) {
+        let Some(api) = app.api() else { return (vec![], Some("this profile has no API".into())) };
+        match api.devices() {
+            Ok(ds) => (ds.into_iter().map(|d| (d.id, d.name, d.current)).collect(), None),
+            Err(e) => (vec![], Some(e.to_string())),
+        }
+    }
+
+    /// The refusal, for a check's `actual` line: nothing when the door answered, the reason when
+    /// it did not.
+    fn door_refusal(refused: &Option<String>) -> String {
+        refused.as_ref().map(|why| format!(", door refused the app's own token: {why}")).unwrap_or_default()
     }
 
     /// Builds the app exactly like `run` does, minus the parts that need a desktop: no sync
@@ -1010,9 +1023,10 @@ pub mod e2e {
         w.invoke_rename_commit();
         let shown = pump(app, w, 20.0, |w| rows(w).iter().any(|r| r.id.as_str() == cur_id && r.name.as_str() == "Renamed in GUI"));
         let closed = w.get_renaming_id().to_string().is_empty();
-        let door = door_names(app).into_iter().find(|(id, _, _)| *id == cur_id).map(|(_, n, _)| n);
+        let (ds, refused) = door_state(app);
+        let door = ds.into_iter().find(|(id, _, _)| *id == cur_id).map(|(_, n, _)| n);
         rec.record("gui-S4", "saving a new name reaches the door and the list", "list and door both say “Renamed in GUI”, line closed",
-            &format!("list: {}, door: {:?}, closed: {}", shown, door, closed), shown && closed && door.as_deref() == Some("Renamed in GUI"));
+            &format!("list: {}, door: {:?}, closed: {}{}", shown, door, closed, door_refusal(&refused)), shown && closed && door.as_deref() == Some("Renamed in GUI"));
         let line = w.get_account_line().to_string();
         rec.record("gui-S4-line", "the account line follows the rename right away", "the new name on the line",
             &line, line == format!("{} · Renamed in GUI", lang.t("account_signed_in")));
@@ -1023,9 +1037,10 @@ pub mod e2e {
         w.set_rename_text("GUI Renamed Twin".into());
         w.invoke_rename_commit();
         let shown = pump(app, w, 20.0, |w| rows(w).iter().any(|r| r.id.as_str() == other_id && r.name.as_str() == "GUI Renamed Twin"));
-        let door = door_names(app).into_iter().find(|(id, _, _)| *id == other_id).map(|(_, n, _)| n);
+        let (ds, refused) = door_state(app);
+        let door = ds.into_iter().find(|(id, _, _)| *id == other_id).map(|(_, n, _)| n);
         rec.record("gui-S5", "another computer of the same person can be renamed from this window", "list and door both say “GUI Renamed Twin”",
-            &format!("prefill ok: {}, list: {}, door: {:?}", pre, shown, door), pre && shown && door.as_deref() == Some("GUI Renamed Twin"));
+            &format!("prefill ok: {}, list: {}, door: {:?}{}", pre, shown, door, door_refusal(&refused)), pre && shown && door.as_deref() == Some("GUI Renamed Twin"));
 
         // S6 — an empty line is a quiet cancel: no request, no error, the line just closes.
         w.invoke_rename_start(other_id.clone().into());
@@ -1033,9 +1048,10 @@ pub mod e2e {
         w.invoke_rename_commit();
         settle(app, w, 0.5);
         let closed = w.get_renaming_id().to_string().is_empty();
-        let door = door_names(app).into_iter().find(|(id, _, _)| *id == other_id).map(|(_, n, _)| n);
+        let (ds, refused) = door_state(app);
+        let door = ds.into_iter().find(|(id, _, _)| *id == other_id).map(|(_, n, _)| n);
         rec.record("gui-S6", "an empty line cancels quietly and changes nothing", "line closed, door name untouched",
-            &format!("closed: {}, door: {:?}", closed, door), closed && door.as_deref() == Some("GUI Renamed Twin"));
+            &format!("closed: {}, door: {:?}{}", closed, door, door_refusal(&refused)), closed && door.as_deref() == Some("GUI Renamed Twin"));
 
         // S7 — cancel closes the line without asking the door.
         w.invoke_rename_start(other_id.clone().into());
@@ -1050,10 +1066,11 @@ pub mod e2e {
         w.invoke_rename_commit();
         settle(app, w, 3.0);
         let open = w.get_renaming_id().as_str() == other_id.as_str();
-        let door = door_names(app).into_iter().find(|(id, _, _)| *id == other_id).map(|(_, n, _)| n);
+        let (ds, refused) = door_state(app);
+        let door = ds.into_iter().find(|(id, _, _)| *id == other_id).map(|(_, n, _)| n);
         w.invoke_rename_cancel();
         rec.record("gui-S8", "a refused name (422) keeps the line open and changes nothing", "line stays open, door name untouched",
-            &format!("open: {}, door: {:?}", open, door), open && door.as_deref() == Some("GUI Renamed Twin"));
+            &format!("open: {}, door: {:?}{}", open, door, door_refusal(&refused)), open && door.as_deref() == Some("GUI Renamed Twin"));
 
         // S9 — signing out through the window ends the session honestly: the flag flips, the
         // token file goes, the door forgets the token, and the account line stops claiming a
@@ -1084,12 +1101,96 @@ pub mod e2e {
             &format!("{:?}", cur.as_ref().map(|r| r.name.to_string())), cur.as_ref().is_some_and(|r| r.name.as_str() == want));
     }
 
+    /// The removal flow: a computer leaves the account through the window's own Remove button —
+    /// the confirm line, the cancel, the door's list afterwards, and (when the runner hands over
+    /// a peer token) the removed computer's own token being refused. Removal knows nothing about
+    /// the rename probe, so the same flow runs against old and new doors alike.
+    ///
+    /// Optional environment, on top of the shared ones:
+    /// - `OTTILI_E2E_PEER_NAME`: the name of the computer to remove (else any computer that is
+    ///   not this one);
+    /// - `OTTILI_E2E_PEER_TOKEN_FILE`: where that computer's own token lives, to prove the door
+    ///   refuses it afterwards.
+    fn scenario_remove(app: &Rc<App>, w: &SettingsWindow, rec: &mut Rec) {
+        // R1 — precondition: this computer and at least one other.
+        let listed = pump(app, w, 20.0, |w| rows(w).len() >= 2);
+        let all = rows(w);
+        rec.record("gui-R1", "the computer list holds this computer and another", "at least two rows, exactly one current",
+            &format!("{} rows, current: {:?}", all.len(), current_row(w).map(|r| r.name.to_string())),
+            listed && all.iter().filter(|r| r.current).count() == 1);
+        if current_row(w).is_none() { return; }
+        // The row to remove: the peer the runner named when it knows one, else any other.
+        let peer_name = std::env::var("OTTILI_E2E_PEER_NAME").ok();
+        let target = all.iter()
+            .find(|r| !r.current && peer_name.as_deref().is_none_or(|n| r.name.as_str() == n))
+            .or_else(|| all.iter().find(|r| !r.current));
+        let Some(target) = target else {
+            rec.record("gui-R1b", "a second computer to remove exists", "another row in the list", "only this computer", false);
+            return;
+        };
+        let target_id = target.id.to_string();
+        let has_id = |ds: &[(String, String, bool)]| ds.iter().any(|(id, _, _)| *id == target_id);
+
+        // R2 — Remove opens the confirm line on that row; nothing has happened at the door yet.
+        w.invoke_remove_start(target_id.clone().into());
+        let opened = w.get_removing_id().as_str() == target_id.as_str();
+        rec.record("gui-R2", "Remove opens a confirm line on the row", "confirm line open on that computer",
+            &format!("removing_id={:?}", w.get_removing_id().to_string()), opened);
+
+        // R3 — cancel closes the line and removes nothing.
+        w.invoke_remove_cancel();
+        settle(app, w, 0.3);
+        let closed = w.get_removing_id().to_string().is_empty();
+        let (ds, refused) = door_state(app);
+        rec.record("gui-R3", "cancel closes the confirm line and removes nothing", "line closed, the door still lists the computer",
+            &format!("closed: {}, door still has it: {}{}", closed, has_id(&ds), door_refusal(&refused)), closed && has_id(&ds));
+
+        // R4 — confirm: the door forgets the computer, and the window's list follows.
+        w.invoke_remove_start(target_id.clone().into());
+        w.invoke_remove_confirm(target_id.clone().into());
+        let gone = pump(app, w, 20.0, |w| !rows(w).iter().any(|r| r.id.as_str() == target_id));
+        let (ds, refused) = door_state(app);
+        rec.record("gui-R4", "confirming removes the computer from the door and the list", "the row is gone, the door no longer lists it",
+            &format!("list updated: {}, door still has it: {}{}", gone, has_id(&ds), door_refusal(&refused)), gone && !has_id(&ds));
+
+        // R5 — the removed computer's own token is refused: it must sign in again.
+        if let Ok(path) = std::env::var("OTTILI_E2E_PEER_TOKEN_FILE") {
+            if let Ok(token) = std::fs::read_to_string(&path) {
+                let refused = Api::new(&app.env.base_url(), token.trim()).devices().is_err();
+                rec.record("gui-R5", "the removed computer's own token is refused by the door", "the old token gets no answer",
+                    &format!("refused: {refused}"), refused);
+            }
+        }
+
+        // R6 — an id the door does not know is a quiet no-op: the list reloads, nothing else moves.
+        let before = rows(w).len();
+        w.invoke_remove_confirm("dev_does_not_exist".into());
+        settle(app, w, 3.0);
+        let after = rows(w).len();
+        rec.record("gui-R6", "removing an unknown computer changes nothing visible", "the list stands as it was",
+            &format!("rows before: {before}, after: {after}"), before == after && after > 0);
+    }
+
+    /// One flow: a name and the function that proves it through the settings window.
+    type Flow = fn(&Rc<App>, &SettingsWindow, &mut Rec);
+
+    /// The flows this driver knows how to prove. Adding a flow = one `scenario_*` function plus
+    /// one line here; `OTTILI_E2E_SCENARIO` picks one by name.
+    fn scenarios() -> Vec<(&'static str, Flow)> {
+        vec![
+            ("rename", scenario_rename),
+            ("old-door", scenario_old_door),
+            ("remove", scenario_remove),
+        ]
+    }
+
     /// Entry point of the `ottili-files-gui-e2e` binary. Environment:
     /// - `OTTILI_FILES_HOME` (required): the profile to drive; it should already hold a paired
     ///   token, or `OTTILI_E2E_TOKEN_FILE` names one to seed.
     /// - `OTTILI_FILES_URL` (required): the door under test.
-    /// - `OTTILI_E2E_SCENARIO`: `rename` (default, the new door) or `old-door`.
+    /// - `OTTILI_E2E_SCENARIO`: which flow to prove — see [`scenarios`] (`rename` is the default).
     /// - `OTTILI_E2E_OUT` (optional): where to append the JSONL record.
+    /// - `OTTILI_E2E_PEER_NAME` / `OTTILI_E2E_PEER_TOKEN_FILE` (optional): for the `remove` flow.
     pub fn run() -> i32 {
         let scenario = std::env::var("OTTILI_E2E_SCENARIO").unwrap_or_else(|_| "rename".into());
         let token_file = std::env::var("OTTILI_E2E_TOKEN_FILE").ok();
@@ -1099,6 +1200,11 @@ pub mod e2e {
             rec.record("gui-env", "the run needs OTTILI_FILES_HOME and OTTILI_FILES_URL", "both set", "missing", false);
             return rec.summary();
         }
+        let Some((_, flow)) = scenarios().into_iter().find(|(name, _)| *name == scenario) else {
+            let known: Vec<&str> = scenarios().into_iter().map(|(name, _)| name).collect();
+            rec.record("gui-scenario", "OTTILI_E2E_SCENARIO names a flow this driver knows", &known.join(", "), &scenario, false);
+            return rec.summary();
+        };
         slint::platform::set_platform(Box::new(Headless)).expect("headless platform");
         let Some(app) = build() else {
             rec.record("gui-build", "the app builds headlessly", "an app", "no data folder", false);
@@ -1125,10 +1231,7 @@ pub mod e2e {
         app.edit(|s| { s.onboarded = true; s.notifications = false; });
         app.show_settings();
         let w = { let slot = app.settings_win.borrow(); slot.as_ref().expect("settings window").clone_strong() };
-        match scenario.as_str() {
-            "old-door" => scenario_old_door(&app, &w, &mut rec),
-            _ => scenario_rename(&app, &w, &mut rec),
-        }
+        flow(&app, &w, &mut rec);
         rec.summary()
     }
 }

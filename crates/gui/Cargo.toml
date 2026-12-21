@@ -27,7 +27,7 @@ required-features = ["e2e"]
 
 [features]
 # `native`: real windows through the operating system. `headless`: draws screens into PNG files (design review, tests).
-# `e2e`: the headless device-rename E2E driver (test tooling; never part of a shipping build).
+# `e2e`: the headless GUI E2E driver — the device flows proven through the real window (test tooling; never part of a shipping build).
 default = ["native"]
 native = ["slint/backend-winit"]
 headless = ["slint/unstable-fontique-011"]
