@@ -86,8 +86,9 @@ pub fn run(opts: Options) -> i32 {
     let mut settings = Settings::load(&paths.settings_file());
     if !settings.onboarded && !settings.paused {
         // Nothing may sync to a default folder before the person has chosen one.
+        let base = settings.clone();
         settings.paused = true;
-        let _ = settings.save(&paths.settings_file());
+        let _ = ottili_files_core::config::save_merged(&paths.settings_file(), &base, &settings);
     }
     let code = opts.lang.clone().or_else(|| settings.language.clone()).unwrap_or_default();
     let lang: Shared = Rc::new(Cell::new(Lang::from_setting(&code)));
@@ -147,11 +148,14 @@ impl App {
     fn api(&self) -> Option<Api> { self.token().map(|t| Api::new(&self.env.base_url(), &t)) }
     fn send(&self, c: Command) { if let Some(d) = self.daemon.borrow().as_ref() { d.send(c); } }
 
-    /// Change settings on disk and make the worker pick them up right away.
+    /// Change settings on disk and make the worker pick them up right away. The write merges on
+    /// top of the file as it is now, so a change made by the CLI or the daemon in the meantime
+    /// is kept instead of overwritten.
     fn edit(&self, f: impl FnOnce(&mut Settings)) {
         let mut s = self.settings();
+        let base = s.clone();
         f(&mut s);
-        let _ = s.save(&self.paths.settings_file());
+        let _ = ottili_files_core::config::save_merged(&self.paths.settings_file(), &base, &s);
         self.send(Command::Reload);
     }
 

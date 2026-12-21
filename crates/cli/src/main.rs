@@ -146,8 +146,9 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
             Ok(())
         }
         ["link", folder] => {
+            let base = settings.clone();
             settings.sync_root = Some(absolute(folder));
-            settings.save(&paths.settings_file()).map_err(fail)?;
+            ottili_files_core::config::save_merged(&paths.settings_file(), &base, &settings).map_err(fail)?;
             println!("{}", lang.tf("cli_folder_linked", &[("path", &absolute(folder).display().to_string())]));
             Ok(())
         }
@@ -173,15 +174,17 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
             let path = absolute(folder);
             let root = settings.effective_sync_root(env);
             if let Err(why) = backup::check_source(&path, &root) { eprintln!("{}", lang.tf("cli_error", &[("message", why)])); return Err(()); }
+            let base = settings.clone();
             if !settings.backups.iter().any(|b| b.path == path) { settings.backups.push(backup::folder_for(&path)); }
-            settings.save(&paths.settings_file()).map_err(fail)?;
+            ottili_files_core::config::save_merged(&paths.settings_file(), &base, &settings).map_err(fail)?;
             println!("{}", lang.tf("cli_backup_added", &[("path", &path.display().to_string())]));
             Ok(())
         }
         ["backup", "remove", folder] => {
             let path = absolute(folder);
+            let base = settings.clone();
             settings.backups.retain(|b| b.path != path);
-            settings.save(&paths.settings_file()).map_err(fail)?;
+            ottili_files_core::config::save_merged(&paths.settings_file(), &base, &settings).map_err(fail)?;
             println!("{}", lang.tf("cli_backup_removed", &[("path", &path.display().to_string())]));
             Ok(())
         }
