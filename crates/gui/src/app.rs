@@ -143,14 +143,8 @@ impl App {
     }
 
     /// The name a backup folder goes by, the same way the sync engine labels it.
-    fn backup_name(&self, id: &str) -> String {
-        let s = self.settings();
-        let enabled: Vec<_> = s.backups.iter().filter(|b| b.enabled).cloned().collect();
-        let names = backup::display_names(&enabled);
-        if let Some(i) = enabled.iter().position(|b| b.id == id) { return names[i].clone(); }
-        s.backups.iter().find(|b| b.id == id)
-            .and_then(|b| b.path.file_name().map(|n| n.to_string_lossy().to_string()))
-            .unwrap_or_else(|| id.to_string())
+    fn backup_name(&self, pair: &str) -> String {
+        backup::pair_name(&self.settings().backups, pair)
     }
 
     fn warn(&self, text: &str) {
@@ -208,8 +202,7 @@ impl App {
                 }
                 Update::BackupDone { pair, .. } => {
                     backup_done = true;
-                    let id = pair.strip_prefix("backup:").unwrap_or(&pair);
-                    say.push(lang.tf("notify_backup_done", &[("name", &self.backup_name(id))]));
+                    say.push(lang.tf("notify_backup_done", &[("name", &self.backup_name(&pair))]));
                 }
             }
             changed = true;
