@@ -96,6 +96,7 @@ tab_advanced = "Erweitert"
 
 account_computer = "Dieser Computer"
 account_signed_in = "Angemeldet"
+account_signed_out = "Abgemeldet"
 account_sign_out = "Diesen Computer abmelden"
 account_sign_out_hint = "Die Dateien bleiben in deinem Ordner. Der Abgleich stoppt, bis du dich wieder anmeldest."
 account_devices = "Deine Computer"

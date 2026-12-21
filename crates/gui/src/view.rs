@@ -57,6 +57,13 @@ pub fn headline(status: &Status, lang: &Lang, now: i64) -> Headline {
     }
 }
 
+/// The account line of the settings window. Signed in, it shows this computer's name as the
+/// server knows it, so a rename is visible right away; signed out, it must not claim a session
+/// that is not there.
+pub fn account_line(signed_in: bool, shown: &str, lang: &Lang) -> String {
+    if signed_in { format!("{} · {}", lang.t("account_signed_in"), shown) } else { lang.t("account_signed_out") }
+}
+
 fn action_key(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "uploaded" => "act_uploaded",
@@ -187,5 +194,16 @@ mod tests {
         assert_eq!(text, "500 MB of 2.0 GB used");
         assert!((f - 0.25).abs() < 1e-6);
         assert!(quota_text(&q(0, 0), &en()).is_none());
+    }
+
+    #[test]
+    fn the_account_line_never_claims_a_session_that_is_not_there() {
+        // Signed in: the name the server knows, so a rename shows up right away.
+        assert_eq!(account_line(true, "Anna's Laptop", &en()), "Signed in · Anna's Laptop");
+        // Signed out: an honest line, with no claim of a session and no leftover name.
+        let out = account_line(false, "Anna's Laptop", &en());
+        assert_eq!(out, "Not signed in");
+        assert!(!out.contains("Signed in"));
+        assert!(!out.contains("Anna's Laptop"));
     }
 }

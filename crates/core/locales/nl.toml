@@ -96,6 +96,7 @@ tab_advanced = "Geavanceerd"
 
 account_computer = "Deze computer"
 account_signed_in = "Aangemeld"
+account_signed_out = "Niet aangemeld"
 account_sign_out = "Deze computer afmelden"
 account_sign_out_hint = "De bestanden blijven in je map. Synchronisatie stopt tot je je opnieuw aanmeldt."
 account_devices = "Je computers"

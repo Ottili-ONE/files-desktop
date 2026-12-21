@@ -662,11 +662,12 @@ impl App {
         let signed_in = self.token().is_some();
         w.set_signed_in(signed_in);
         w.set_rename_supported(self.rename_ok.get() == Some(true));
-        // The account line shows this computer's name as the server knows it, so a rename is visible right away.
+        // Signed in, the line shows this computer's name as the server knows it, so a rename is
+        // visible right away; signed out, it says so instead of claiming a session (view::account_line).
         let shown = if signed_in {
             self.devices.borrow().iter().find(|d| d.current).map(|d| d.name.clone()).unwrap_or_else(|| s.device_name.clone())
         } else { s.device_name.clone() };
-        w.set_account_line(format!("{} · {}", lang.t("account_signed_in"), shown).into());
+        w.set_account_line(view::account_line(signed_in, &shown, &lang).into());
         w.set_sync_folder(s.effective_sync_root(self.env).to_string_lossy().to_string().into());
         self.fill_spaces(w);
         let names = backup::display_names(&s.backups);
@@ -821,5 +822,300 @@ impl App {
     /// Sidebar entry and folder picture; best effort, the folder works without them.
     fn link_shell(&self, root: &Path) {
         if let Err(e) = shell::link(self.env, &self.paths, root) { eprintln!("Ottili Files: file manager integration: {e}"); }
+    }
+}
+
+// ───────────────────────────── headless E2E driver ─────────────────────────────
+
+/// Drives the real settings window — the same `App`, the same Slint callbacks, the same message
+/// pump — headlessly against a live Files BFF, to prove the device-rename flow end to end with a
+/// person's window rather than a CLI command. Only built with `--features e2e`; it never enters
+/// a shipping binary.
+///
+/// The run is configured through the environment (see `run`); every check appends one JSON line
+/// `{id, what, expect, actual, pass}` to `OTTILI_E2E_OUT` and to stdout — the same shape the CLI
+/// E2E records, so one tool reads both.
+#[cfg(feature = "e2e")]
+pub mod e2e {
+    use super::*;
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::{Platform, WindowAdapter};
+    use slint::PlatformError;
+
+    /// A windowing system that needs no display: windows exist, properties move, nothing draws.
+    struct Headless;
+    impl Platform for Headless {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+        }
+    }
+
+    /// The record of one run, in the shape of the CLI E2E's results file.
+    struct Rec { file: Option<std::fs::File>, passed: usize, total: usize }
+
+    fn jstr(s: &str) -> String {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+
+    impl Rec {
+        fn new(path: Option<&str>) -> Rec {
+            let file = path.and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok());
+            Rec { file, passed: 0, total: 0 }
+        }
+
+        fn record(&mut self, id: &str, what: &str, expect: &str, actual: &str, pass: bool) {
+            self.total += 1;
+            if pass { self.passed += 1; }
+            let line = format!(r#"{{"id":{},"what":{},"expect":{},"actual":{},"pass":{}}}"#, jstr(id), jstr(what), jstr(expect), jstr(actual), pass);
+            println!("{line}");
+            if let Some(f) = &mut self.file {
+                use std::io::Write;
+                let _ = writeln!(f, "{line}");
+            }
+            eprintln!("{} {id} — {what} (actual: {actual})", if pass { "PASS" } else { "FAIL" });
+        }
+
+        fn summary(&self) -> i32 {
+            eprintln!("{}/{} checks passed", self.passed, self.total);
+            if self.total > 0 && self.passed == self.total { 0 } else { 1 }
+        }
+    }
+
+    /// Drains the app's message pump — the very pump its timer drives in a real run — until
+    /// `cond` holds or the deadline passes. Returns whether `cond` ever held.
+    fn pump(app: &Rc<App>, w: &SettingsWindow, secs: f64, cond: impl Fn(&SettingsWindow) -> bool) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs_f64(secs);
+        loop {
+            app.tick();
+            if cond(w) { return true; }
+            if std::time::Instant::now() >= deadline { return false; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Lets the pump run for a while with nothing to wait for: gives background answers a
+    /// chance to arrive before a check declares that nothing happened.
+    fn settle(app: &Rc<App>, w: &SettingsWindow, secs: f64) { pump(app, w, secs, |_| false); }
+
+    fn rows(w: &SettingsWindow) -> Vec<DeviceRow> {
+        let m = w.get_devices();
+        (0..m.row_count()).filter_map(|i| m.row_data(i)).collect()
+    }
+
+    fn current_row(w: &SettingsWindow) -> Option<DeviceRow> { rows(w).into_iter().find(|r| r.current) }
+
+    /// What the door holds right now, asked with the app's own token — the server's truth, not
+    /// the window's idea of it.
+    fn door_names(app: &App) -> Vec<(String, String, bool)> {
+        let Some(api) = app.api() else { return vec![] };
+        api.devices().map(|ds| ds.into_iter().map(|d| (d.id, d.name, d.current)).collect()).unwrap_or_default()
+    }
+
+    /// Builds the app exactly like `run` does, minus the parts that need a desktop: no sync
+    /// worker, no tray icon. The windows, the message pump and the door traffic are the real ones.
+    fn build() -> Option<Rc<App>> {
+        let env = Env::Prod;
+        let paths = Paths::for_env(env).ok()?;
+        let settings = Settings::load(&paths.settings_file());
+        let lang: Shared = Rc::new(Cell::new(Lang::from_setting(&settings.language.clone().unwrap_or_default())));
+        let (tray_tx, tray_rx) = channel();
+        let (msg_tx, msg_rx) = channel();
+        Some(Rc::new(App {
+            env,
+            lang,
+            rev: Cell::new(1),
+            mark: icon::image(128, Badge::None),
+            daemon: RefCell::new(None),
+            model: RefCell::new(view::Model::default()),
+            store: Store::open(&paths.state_db()).ok(),
+            paths,
+            tray: RefCell::new(None),
+            tray_tried: Cell::new(true), // no tray on a headless run: the window is the only way in
+            tray_tx, tray_rx, msg_tx, msg_rx,
+            panel: RefCell::new(None),
+            settings_win: RefCell::new(None),
+            onboarding: RefCell::new(None),
+            login: RefCell::new(None),
+            spaces: RefCell::new(vec![]),
+            devices: RefCell::new(vec![]),
+            rename_ok: Cell::new(None),
+            suggestions: Rc::new(VecModel::default()),
+            background: false,
+            ticks: Cell::new(0),
+        }))
+    }
+
+    /// The new door: everything a person can do with the rename line, done through the window.
+    fn scenario_rename(app: &Rc<App>, w: &SettingsWindow, rec: &mut Rec) {
+        let lang = app.l();
+        let token = app.token().unwrap_or_default(); // kept to prove the door forgets it after sign-out
+
+        // S1 — the door answers the capability probe and the feature appears.
+        let asked = pump(app, w, 20.0, |w| w.get_rename_supported());
+        rec.record("gui-S1", "the settings window learns the door can rename", "Rename offered after the probe",
+            if asked { "Rename offered after the probe" } else { "the probe never said yes in 20s" }, asked);
+
+        // S2 — the computer list arrives and marks this computer.
+        let listed = pump(app, w, 20.0, |w| !rows(w).is_empty());
+        let all = rows(w);
+        rec.record("gui-S2", "the computer list arrives and marks this computer", "rows present, exactly one current",
+            &format!("{} rows, current: {:?}", all.len(), current_row(w).map(|r| r.name.to_string())),
+            listed && all.iter().filter(|r| r.current).count() == 1);
+        let Some(cur) = current_row(w) else { return };
+        let cur_id = cur.id.to_string();
+        let cur_name = cur.name.to_string();
+        let Some(other) = rows(w).into_iter().find(|r| !r.current) else {
+            rec.record("gui-S2b", "a second computer to rename exists", "another row in the list", "only this computer", false);
+            return;
+        };
+        let other_id = other.id.to_string();
+        let other_name = other.name.to_string();
+
+        // S3 — the account line names this computer as the server knows it.
+        let line = w.get_account_line().to_string();
+        let want = format!("{} · {}", lang.t("account_signed_in"), cur_name);
+        rec.record("gui-S3", "the account line shows this computer's server-side name", &want, &line, line == want);
+
+        // S4 — rename this computer through the window: prefill, type, save; list, line and door agree.
+        w.invoke_rename_start(cur_id.clone().into());
+        let opened = w.get_renaming_id().as_str() == cur_id.as_str() && w.get_rename_text().as_str() == cur_name.as_str();
+        rec.record("gui-S4-open", "starting a rename opens the line prefilled with the current name", "line open, text prefilled",
+            &format!("renaming_id={:?} text={:?}", w.get_renaming_id().to_string(), w.get_rename_text().to_string()), opened);
+        w.set_rename_text("Renamed in GUI".into());
+        w.invoke_rename_commit();
+        let shown = pump(app, w, 20.0, |w| rows(w).iter().any(|r| r.id.as_str() == cur_id && r.name.as_str() == "Renamed in GUI"));
+        let closed = w.get_renaming_id().to_string().is_empty();
+        let door = door_names(app).into_iter().find(|(id, _, _)| *id == cur_id).map(|(_, n, _)| n);
+        rec.record("gui-S4", "saving a new name reaches the door and the list", "list and door both say “Renamed in GUI”, line closed",
+            &format!("list: {}, door: {:?}, closed: {}", shown, door, closed), shown && closed && door.as_deref() == Some("Renamed in GUI"));
+        let line = w.get_account_line().to_string();
+        rec.record("gui-S4-line", "the account line follows the rename right away", "the new name on the line",
+            &line, line == format!("{} · Renamed in GUI", lang.t("account_signed_in")));
+
+        // S5 — rename ANOTHER computer of the same person through the same window.
+        w.invoke_rename_start(other_id.clone().into());
+        let pre = w.get_rename_text().as_str() == other_name.as_str();
+        w.set_rename_text("GUI Renamed Twin".into());
+        w.invoke_rename_commit();
+        let shown = pump(app, w, 20.0, |w| rows(w).iter().any(|r| r.id.as_str() == other_id && r.name.as_str() == "GUI Renamed Twin"));
+        let door = door_names(app).into_iter().find(|(id, _, _)| *id == other_id).map(|(_, n, _)| n);
+        rec.record("gui-S5", "another computer of the same person can be renamed from this window", "list and door both say “GUI Renamed Twin”",
+            &format!("prefill ok: {}, list: {}, door: {:?}", pre, shown, door), pre && shown && door.as_deref() == Some("GUI Renamed Twin"));
+
+        // S6 — an empty line is a quiet cancel: no request, no error, the line just closes.
+        w.invoke_rename_start(other_id.clone().into());
+        w.set_rename_text("   ".into());
+        w.invoke_rename_commit();
+        settle(app, w, 0.5);
+        let closed = w.get_renaming_id().to_string().is_empty();
+        let door = door_names(app).into_iter().find(|(id, _, _)| *id == other_id).map(|(_, n, _)| n);
+        rec.record("gui-S6", "an empty line cancels quietly and changes nothing", "line closed, door name untouched",
+            &format!("closed: {}, door: {:?}", closed, door), closed && door.as_deref() == Some("GUI Renamed Twin"));
+
+        // S7 — cancel closes the line without asking the door.
+        w.invoke_rename_start(other_id.clone().into());
+        w.invoke_rename_cancel();
+        settle(app, w, 0.3);
+        let closed = w.get_renaming_id().to_string().is_empty();
+        rec.record("gui-S7", "cancel closes the rename line", "line closed", &format!("closed: {closed}"), closed);
+
+        // S8 — a name the door's grammar refuses keeps the line open for a fix (422).
+        w.invoke_rename_start(other_id.clone().into());
+        w.set_rename_text("<>>".into());
+        w.invoke_rename_commit();
+        settle(app, w, 3.0);
+        let open = w.get_renaming_id().as_str() == other_id.as_str();
+        let door = door_names(app).into_iter().find(|(id, _, _)| *id == other_id).map(|(_, n, _)| n);
+        w.invoke_rename_cancel();
+        rec.record("gui-S8", "a refused name (422) keeps the line open and changes nothing", "line stays open, door name untouched",
+            &format!("open: {}, door: {:?}", open, door), open && door.as_deref() == Some("GUI Renamed Twin"));
+
+        // S9 — signing out through the window ends the session honestly: the flag flips, the
+        // token file goes, the door forgets the token, and the account line stops claiming a
+        // session that is not there.
+        w.invoke_sign_out();
+        let out = pump(app, w, 10.0, |w| !w.get_signed_in());
+        let token_gone = app.token().is_none();
+        let refused = Api::new(&app.env.base_url(), &token).devices().is_err();
+        let line = w.get_account_line().to_string();
+        rec.record("gui-S9", "signing out through the window ends the session honestly", "flag off, token file gone, door refuses the old token, line says “Not signed in”",
+            &format!("flag: {}, token file: {}, door refuses: {}, line: {:?}", out, token_gone, refused, line),
+            out && token_gone && refused && line == lang.t("account_signed_out"));
+    }
+
+    /// The old door (no rename route): the probe says no, the feature stays hidden, and the rest
+    /// of the window keeps working.
+    fn scenario_old_door(app: &Rc<App>, w: &SettingsWindow, rec: &mut Rec) {
+        let settled = pump(app, w, 20.0, |w| app.rename_ok.get().is_some() && !rows(w).is_empty());
+        let ok = app.rename_ok.get();
+        let offered = w.get_rename_supported();
+        let n = rows(w).len();
+        rec.record("gui-O1", "an old door (no rename route) keeps the feature hidden", "probe answered false, nothing offered",
+            &format!("probe: {ok:?}, offered: {offered}, rows: {n}"), settled && ok == Some(false) && !offered && n > 0);
+        // The probe changes nothing anywhere: the computer still carries its paired name.
+        let cur = current_row(w);
+        let want = app.settings().device_name.clone();
+        rec.record("gui-O2", "the probe leaves the computer's name alone", "the paired name, untouched",
+            &format!("{:?}", cur.as_ref().map(|r| r.name.to_string())), cur.as_ref().is_some_and(|r| r.name.as_str() == want));
+    }
+
+    /// Entry point of the `ottili-files-gui-e2e` binary. Environment:
+    /// - `OTTILI_FILES_HOME` (required): the profile to drive; it should already hold a paired
+    ///   token, or `OTTILI_E2E_TOKEN_FILE` names one to seed.
+    /// - `OTTILI_FILES_URL` (required): the door under test.
+    /// - `OTTILI_E2E_SCENARIO`: `rename` (default, the new door) or `old-door`.
+    /// - `OTTILI_E2E_OUT` (optional): where to append the JSONL record.
+    pub fn run() -> i32 {
+        let scenario = std::env::var("OTTILI_E2E_SCENARIO").unwrap_or_else(|_| "rename".into());
+        let token_file = std::env::var("OTTILI_E2E_TOKEN_FILE").ok();
+        let out = std::env::var("OTTILI_E2E_OUT").ok();
+        let mut rec = Rec::new(out.as_deref());
+        if std::env::var("OTTILI_FILES_HOME").is_err() || std::env::var("OTTILI_FILES_URL").is_err() {
+            rec.record("gui-env", "the run needs OTTILI_FILES_HOME and OTTILI_FILES_URL", "both set", "missing", false);
+            return rec.summary();
+        }
+        slint::platform::set_platform(Box::new(Headless)).expect("headless platform");
+        let Some(app) = build() else {
+            rec.record("gui-build", "the app builds headlessly", "an app", "no data folder", false);
+            return rec.summary();
+        };
+        // The token: seeded from a file when the store is empty (the E2E script pairs first, so
+        // the store usually already holds one).
+        if app.token().is_none() {
+            let Some(tf) = token_file.filter(|p| !p.is_empty()) else {
+                rec.record("gui-token", "a paired token is available", "a token in the store or OTTILI_E2E_TOKEN_FILE", "neither", false);
+                return rec.summary();
+            };
+            let Ok(token) = std::fs::read_to_string(&tf) else {
+                rec.record("gui-token", "the token file can be read", "the token", "unreadable", false);
+                return rec.summary();
+            };
+            if TokenStore::new(app.env, &app.paths).set(token.trim()).is_err() {
+                rec.record("gui-token", "the token can be seeded", "stored", "refused", false);
+                return rec.summary();
+            }
+        }
+        // The run drives the settings window, so the profile counts as set up; desktop extras
+        // stay off — a headless window must not pop dialogs at nobody.
+        app.edit(|s| { s.onboarded = true; s.notifications = false; });
+        app.show_settings();
+        let w = { let slot = app.settings_win.borrow(); slot.as_ref().expect("settings window").clone_strong() };
+        match scenario.as_str() {
+            "old-door" => scenario_old_door(&app, &w, &mut rec),
+            _ => scenario_rename(&app, &w, &mut rec),
+        }
+        rec.summary()
     }
 }
