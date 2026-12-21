@@ -25,6 +25,7 @@ Commands:
   backup suggest      Show Desktop, Documents and Pictures if they exist
   backup add <folder> Start backing up a folder into your private space
   backup remove <folder>
+  device rename <name>  Give this computer a new name
   open-web            Open Ottili Files in the browser
   version             Print the version
 
@@ -60,7 +61,10 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
     log::info!("ottili-files {} ({} profile)", env!("CARGO_PKG_VERSION"), env.profile());
     let mut settings = Settings::load(&paths.settings_file());
     let lang = Lang::from_setting(lang_arg.as_deref().or(settings.language.as_deref()).unwrap_or(""));
-    let fail = |e: Error| { eprintln!("{}", lang.tf("cli_error", &[("message", &describe(&lang, &e))])); };
+    // The settings file could not be read: the run uses the defaults, and a copy of the broken
+    // file was kept beside it. Say so, so a reset choice is never a mystery.
+    if ottili_files_core::config::settings_file_was_broken() { eprintln!("{}", lang.t("settings_broken")); }
+    let fail = |e: Error| { eprintln!("{}", lang.tf("cli_error", &[("message", &e.describe(&lang))])); };
     let cmd: Vec<&str> = args.iter().map(String::as_str).collect();
     match cmd.as_slice() {
         [] | ["help"] | ["--help"] | ["-h"] => { print!("{HELP}"); Ok(()) }
@@ -116,7 +120,7 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
                 Ok(sum) => {
                     let r = &sum.report;
                     println!("{}", lang.tf("cli_sync_done", &[("up", &r.uploaded.to_string()), ("down", &r.downloaded.to_string()), ("del", &r.deleted.to_string()), ("conflicts", &r.conflicts.to_string()), ("failed", &(r.failed + sum.errors.len()).to_string())]));
-                    for (label, e) in &sum.errors { eprintln!("  {label}: {}", describe(&lang, e)); }
+                    for (label, e) in &sum.errors { eprintln!("  {label}: {}", e.describe(&lang)); }
                     if r.held_deletions > 0 { println!("{}", lang.tf("status_held", &[("count", &r.held_deletions.to_string())])); }
                     svc.store.kv_set("last_sync", &now_secs().to_string()).ok();
                     if r.failed + sum.errors.len() > 0 { Err(()) } else { Ok(()) }
@@ -181,28 +185,29 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
             println!("{}", lang.tf("cli_backup_removed", &[("path", &path.display().to_string())]));
             Ok(())
         }
+        ["device", "rename", name] => {
+            let svc = open(env, &lang)?;
+            let session = match svc.api.session() { Ok(s) => s, Err(e) => { fail(e); return Err(()); } };
+            match svc.api.rename_device(&session.device_id, name.trim()) {
+                // The name the server kept is the truth, so it is what gets shown back.
+                Ok(kept) => { println!("{}", lang.tf("cli_device_renamed", &[("name", &kept)])); Ok(()) }
+                // A door that does not know the route simply cannot rename computers yet.
+                Err(Error::Api { status: 404 | 405, .. }) => { eprintln!("{}", lang.t("cli_rename_unsupported")); Err(()) }
+                // A name the door's grammar refuses (empty, too long): keep the words honest.
+                Err(Error::Api { status: 422, .. }) => { eprintln!("{}", lang.t("err_device_name_invalid")); Err(()) }
+                Err(e) => { fail(e); Err(()) }
+            }
+        }
         ["open-web"] => { let _ = webbrowser::open(&env.base_url()); Ok(()) }
         _ => { eprint!("{HELP}"); Err(()) }
     }
 }
 
 fn open(env: Env, lang: &Lang) -> Result<Service, ()> {
-    Service::open(env).map_err(|e| eprintln!("{}", match e { Error::NotSignedIn => lang.t("cli_not_signed_in"), other => describe(lang, &other) }))
+    Service::open(env).map_err(|e| eprintln!("{}", match e { Error::NotSignedIn => lang.t("cli_not_signed_in"), other => other.describe(lang) }))
 }
 
 fn absolute(p: &str) -> PathBuf {
     let path = PathBuf::from(p);
     if path.is_absolute() { path } else { std::env::current_dir().map(|d| d.join(&path)).unwrap_or(path) }
-}
-
-
-
-fn describe(lang: &Lang, e: &Error) -> String {
-    match e {
-        Error::NotSignedIn => lang.t("err_not_signed_in"),
-        Error::SessionEnded => lang.t("err_session_ended"),
-        Error::Offline(_) => lang.t("err_offline"),
-        Error::DigestMismatch => lang.t("err_digest"),
-        other => format!("{other}"),
-    }
 }

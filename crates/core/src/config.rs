@@ -94,17 +94,30 @@ impl Default for Settings {
     }
 }
 
+use std::sync::atomic::{AtomicBool, Ordering};
+/// Set when a settings file could not be read in this run: the app started from the defaults.
+static SETTINGS_BROKEN: AtomicBool = AtomicBool::new(false);
+
+/// True when the settings file of this run exists but could not be read, so every choice started
+/// from the defaults. The GUI offers an explanation once; the CLI says so on stderr.
+pub fn settings_file_was_broken() -> bool { SETTINGS_BROKEN.load(Ordering::Relaxed) }
+
+/// Keep a copy of a settings file that could not be read, so the person can recover their choices
+/// by hand. Best effort: a folder that cannot be written simply keeps no copy.
+fn keep_recovery_copy(path: &Path) { let _ = std::fs::copy(path, path.with_extension("toml.bak")); }
+
 impl Settings {
     pub fn load(path: &Path) -> Settings {
         let text = match std::fs::read_to_string(path) { Ok(t) => t, Err(_) => return Settings::default() }; // missing: first start
         match toml::from_str(&text) {
             Ok(s) => s,
             Err(e) => {
-                // A broken file must not silently reset every choice: say so in the support log, once per run.
-                use std::sync::atomic::{AtomicBool, Ordering};
-                static WARNED: AtomicBool = AtomicBool::new(false);
-                if !WARNED.swap(true, Ordering::Relaxed) {
+                // A broken file must not silently reset every choice: say so in the support log,
+                // once per run, keep a recovery copy beside it, and flag the run so the app can
+                // offer to explain instead of leaving it to the log alone.
+                if !SETTINGS_BROKEN.swap(true, Ordering::Relaxed) {
                     log::warn!("the settings file could not be read, starting from the defaults: {} ({e})", path.display());
+                    keep_recovery_copy(path);
                 }
                 Settings::default()
             }
@@ -142,9 +155,11 @@ mod tests {
     fn settings_round_trip_and_unknown_or_missing_fields_are_fine() {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("s.toml");
-        let mut s = Settings::default();
-        s.language = Some("de".into());
-        s.backups.push(BackupFolder { id: "b1".into(), path: "/x".into(), enabled: true, keep_deleted: false });
+        let s = Settings {
+            language: Some("de".into()),
+            backups: vec![BackupFolder { id: "b1".into(), path: "/x".into(), enabled: true, keep_deleted: false }],
+            ..Default::default()
+        };
         s.save(&f).unwrap();
         assert_eq!(Settings::load(&f), s);
         std::fs::write(&f, "language = \"fr\"\nfuture_field = 1\n").unwrap();
@@ -157,6 +172,29 @@ mod tests {
         let f = dir.path().join("s.toml");
         std::fs::write(&f, "this is not toml [[[\n").unwrap();
         assert_eq!(Settings::load(&f), Settings::default());
+    }
+    #[test]
+    fn a_broken_settings_file_is_flagged_and_a_recovery_copy_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("s.toml");
+        let broken = "this is not toml [[[\n";
+        std::fs::write(&f, broken).unwrap();
+        assert_eq!(Settings::load(&f), Settings::default());
+        // The flag is what lets the app say so instead of only writing the log line.
+        assert!(settings_file_was_broken());
+        // The copy is kept by the same once-per-run gate that writes the log; when this test is
+        // the first to meet a broken file in the process it is there, and it never hurts if it is not.
+        let bak = f.with_extension("toml.bak");
+        if bak.exists() { assert_eq!(std::fs::read_to_string(&bak).unwrap(), broken); }
+    }
+    #[test]
+    fn a_recovery_copy_keeps_what_the_person_had() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("settings.toml");
+        std::fs::write(&f, "device_name = \"Anna's laptop\"\n").unwrap();
+        keep_recovery_copy(&f);
+        let bak = dir.path().join("settings.toml.bak");
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), "device_name = \"Anna's laptop\"\n");
     }
     #[test]
     fn staging_flag_points_at_staging() {

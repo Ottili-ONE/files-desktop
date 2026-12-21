@@ -90,6 +90,23 @@ pub fn image(size: u32, badge: Badge) -> slint::Image {
     slint::Image::from_rgba8(buf)
 }
 
+/// The built-in PNG file for `size` (the smallest one that is at least that big).
+pub fn png_file(size: u32) -> &'static [u8] {
+    SIZES.iter().find(|(s, _)| *s >= size).unwrap_or(&SIZES[SIZES.len() - 1]).1
+}
+
+/// A Windows `.ico` that carries the 256 px picture (PNG inside ICO, understood since Windows Vista).
+pub fn ico_file() -> Vec<u8> {
+    let png = png_file(256);
+    let mut v = Vec::with_capacity(22 + png.len());
+    v.extend_from_slice(&[0, 0, 1, 0, 1, 0]);                 // reserved, type icon, one image
+    v.extend_from_slice(&[0, 0, 0, 0, 1, 0, 32, 0]);          // 256x256 (stored as 0), no palette, 1 plane, 32 bit
+    v.extend_from_slice(&(png.len() as u32).to_le_bytes());
+    v.extend_from_slice(&22u32.to_le_bytes());
+    v.extend_from_slice(png);
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,7 +125,7 @@ mod tests {
         let px = rgba(20, Badge::None);
         assert_eq!(px.len(), 20 * 20 * 4);
         assert_eq!(px[3], 0);
-        assert!(px.chunks_exact(4).any(|p| p[3] == 255), "the folder itself is opaque");
+        assert!(px.as_chunks::<4>().0.iter().any(|p| p[3] == 255), "the folder itself is opaque");
     }
 
     #[test]
@@ -133,21 +150,4 @@ mod tests {
         let i = (8 * 16 + 8) * 4;
         assert_eq!([a[i], a[i + 1], a[i + 2], a[i + 3]], [r[i + 3], r[i], r[i + 1], r[i + 2]]);
     }
-}
-
-/// The built-in PNG file for `size` (the smallest one that is at least that big).
-pub fn png_file(size: u32) -> &'static [u8] {
-    SIZES.iter().find(|(s, _)| *s >= size).unwrap_or(&SIZES[SIZES.len() - 1]).1
-}
-
-/// A Windows `.ico` that carries the 256 px picture (PNG inside ICO, understood since Windows Vista).
-pub fn ico_file() -> Vec<u8> {
-    let png = png_file(256);
-    let mut v = Vec::with_capacity(22 + png.len());
-    v.extend_from_slice(&[0, 0, 1, 0, 1, 0]);                 // reserved, type icon, one image
-    v.extend_from_slice(&[0, 0, 0, 0, 1, 0, 32, 0]);          // 256x256 (stored as 0), no palette, 1 plane, 32 bit
-    v.extend_from_slice(&(png.len() as u32).to_le_bytes());
-    v.extend_from_slice(&22u32.to_le_bytes());
-    v.extend_from_slice(png);
-    v
 }

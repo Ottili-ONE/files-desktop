@@ -277,8 +277,7 @@ mod tests {
         let idle = crate::engine::Report::default();
         assert!(!note_backup(&store, "backup:bk_1", &idle, 100));
         assert_eq!(store.kv_get("backup_last:backup:bk_1"), None);
-        let mut moved = crate::engine::Report::default();
-        moved.uploaded = 3;
+        let moved = crate::engine::Report { uploaded: 3, ..Default::default() };
         assert!(note_backup(&store, "backup:bk_1", &moved, 200));
         assert_eq!(store.kv_get("backup_last:backup:bk_1").as_deref(), Some("200"));
         // a later idle round must not overwrite the time of the last real backup

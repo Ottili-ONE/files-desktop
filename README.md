@@ -51,17 +51,22 @@ The CI runs this on Windows, macOS and Linux, so what you see is what ships.
   upload; you can choose to keep files in the backup after you delete them here. The settings show when each
   folder last backed up, and a desktop notification says when a backup finished.
 - Sign-in by pairing this computer through the browser (PKCE on a loopback address). The device token lives in the
-  system keychain (Windows, macOS) or in a private file (Linux). A device can be removed from the settings. If no
+  system keychain (Windows, macOS) or in a private file (Linux). A device can be renamed or removed from the settings
+  (or with `ottili-files device rename <name>`), when the server supports it. If no
   browser opens, the pairing address is shown in the window so you can type it into any browser.
 - Tray icon with status, start at sign-in, desktop notifications for "signed out", "many files removed",
   "a file was changed in two places" and "some files could not be synced". The panel shows when the server is
   not reachable, even while nothing is syncing.
 - A support log (`client.log`) in the data folder, written from the first line on, including panics.
+- A settings file that cannot be read never fails silently: the app says so, starts from its usual defaults, and
+  keeps a recovery copy (`settings.toml.bak`) next to the broken file.
 - File manager: a sidebar entry with the Ottili Files picture on Windows (like OneDrive) and Linux
   (Nautilus, Nemo, Thunar, Dolphin). macOS has no supported way to add a sidebar favourite from a program.
 
 ## Known limits (version 0.1)
 
+- Renaming this computer does not move its backup folder: backups stay under `Computer backups/<old name>/` on the
+  server until that folder is created again under the new name.
 - No on-demand placeholders ("files on demand"): everything you sync is stored on the computer.
 - Empty files cannot be stored by the server yet and are skipped.
 - Windows and macOS builds are checked by automated builds and tests, but the interface has had less hands-on

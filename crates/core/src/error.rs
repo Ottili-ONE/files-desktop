@@ -27,6 +27,17 @@ impl Error {
     pub fn is_transient(&self) -> bool { matches!(self, Error::Offline(_)) }
     /// The sync run should stop at once (retrying every file would only repeat the failure).
     pub fn is_fatal_for_run(&self) -> bool { matches!(self, Error::NotSignedIn | Error::SessionEnded | Error::Offline(_)) }
+    /// The text a person should see for this error: the known cases in their language,
+    /// everything else in the words the server (or the operating system) gave.
+    pub fn describe(&self, lang: &crate::i18n::Lang) -> String {
+        match self {
+            Error::NotSignedIn => lang.t("err_not_signed_in"),
+            Error::SessionEnded => lang.t("err_session_ended"),
+            Error::Offline(_) => lang.t("err_offline"),
+            Error::DigestMismatch => lang.t("err_digest"),
+            other => format!("{other}"),
+        }
+    }
     /// Short stable code for logs and the activity list.
     pub fn code(&self) -> String {
         match self {

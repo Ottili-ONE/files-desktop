@@ -9,6 +9,7 @@ use ottili_files_core::api::{Api, Device, Space};
 use ottili_files_core::backup;
 use ottili_files_core::config::{Env, Paths, Settings};
 use ottili_files_core::daemon::{self, Command, Handle, Status, Update};
+use ottili_files_core::error::Error;
 use ottili_files_core::fmt;
 use ottili_files_core::i18n::{self, Lang};
 use ottili_files_core::secrets::TokenStore;
@@ -40,10 +41,14 @@ enum Msg {
     Login(Result<(), LoginFailure>),
     Devices(Result<Vec<Device>, String>),
     Spaces(Result<Vec<Space>, String>),
+    /// The door answered the rename capability probe: true when it knows the route.
+    RenameCapable(bool),
+    /// A rename finished: the name the server kept, or why it refused.
+    Renamed(Result<String, Error>),
     SignedOut,
 }
 
-struct Login { cancel: Arc<AtomicBool>, url: Arc<Mutex<String>> }
+struct Login { cancel: Arc<AtomicBool>, url: Arc<Mutex<String>>, browser_failed: Arc<AtomicBool> }
 
 struct App {
     env: Env,
@@ -65,6 +70,11 @@ struct App {
     onboarding: RefCell<Option<OnboardingWindow>>,
     login: RefCell<Option<Login>>,
     spaces: RefCell<Vec<Space>>,
+    /// The last device list from the server: the account line and the rename box read their names from it.
+    devices: RefCell<Vec<Device>>,
+    /// `None`: the door has not answered the rename probe yet (or could not be asked); the
+    /// feature stays hidden until it says yes.
+    rename_ok: Cell<Option<bool>>,
     suggestions: Rc<VecModel<SuggestRow>>,
     background: bool,
     ticks: Cell<u32>,
@@ -101,11 +111,18 @@ pub fn run(opts: Options) -> i32 {
         onboarding: RefCell::new(None),
         login: RefCell::new(None),
         spaces: RefCell::new(vec![]),
+        devices: RefCell::new(vec![]),
+        rename_ok: Cell::new(None),
         suggestions: Rc::new(VecModel::default()),
         background: opts.background,
         ticks: Cell::new(0),
     });
     app.load_activity();
+
+    // A settings file that could not be read means the run started from the defaults: say so once,
+    // instead of letting every choice look reset without explanation. The broken file itself is
+    // kept beside it as a .toml.bak copy, so nothing is lost.
+    if !opts.background && ottili_files_core::config::settings_file_was_broken() { app.warn(&app.l().t("settings_broken")); }
 
     if !settings.onboarded { app.show_onboarding(false); } else if !app.background { app.show_panel(); }
     if settings.onboarded { app.link_shell(&settings.effective_sync_root(app.env)); }
@@ -220,6 +237,8 @@ impl App {
         if let (Some(w), Some(l)) = (self.onboarding.borrow().as_ref(), self.login.borrow().as_ref()) {
             let url = l.url.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if !url.is_empty() && &*w.get_signin_url() != url.as_str() { w.set_signin_url(url.into()); }
+            // The system said no to the browser: say so, instead of letting "waiting in the browser" stand alone.
+            if l.browser_failed.load(Ordering::SeqCst) && w.get_signin_browser() { w.set_signin_browser(false); }
         }
 
         while let Ok(c) = self.tray_rx.try_recv() { self.on_tray(c); }
@@ -268,7 +287,7 @@ impl App {
         match c {
             Cmd::Open => self.show_panel(),
             Cmd::OpenFolder => self.open_folder(),
-            Cmd::OpenWeb => sys::open_url(&self.env.base_url()),
+            Cmd::OpenWeb => { sys::open_url(&self.env.base_url()); }
             Cmd::TogglePause => self.toggle_pause(),
             Cmd::SyncNow => self.send(Command::SyncNow),
             Cmd::SignIn => self.sign_in(),
@@ -281,15 +300,38 @@ impl App {
         match m {
             Msg::Login(res) => self.login_finished(res),
             Msg::Devices(res) => {
+                let devices = res.unwrap_or_default();
+                *self.devices.borrow_mut() = devices.clone();
                 if let Some(w) = self.settings_win.borrow().as_ref() {
-                    let rows = res.unwrap_or_default().into_iter().map(|d| self.device_row(d)).collect::<Vec<_>>();
+                    let rows = devices.into_iter().map(|d| self.device_row(d)).collect::<Vec<_>>();
                     w.set_devices(ModelRc::new(VecModel::from(rows)));
+                    self.fill_settings(w); // the account line shows this computer's name as the server knows it
                 }
             }
             Msg::Spaces(res) => {
                 *self.spaces.borrow_mut() = res.unwrap_or_default();
                 if let Some(w) = self.settings_win.borrow().as_ref() { self.fill_spaces(w); }
             }
+            Msg::RenameCapable(ok) => {
+                self.rename_ok.set(Some(ok));
+                if let Some(w) = self.settings_win.borrow().as_ref() { self.fill_settings(w); }
+            }
+            Msg::Renamed(res) => match res {
+                Ok(_name) => { self.stop_renaming(); self.reload_devices(); }
+                Err(e) => match &e {
+                    // The computer is gone (removed somewhere else): show the list as it is now.
+                    Error::Api { status: 404, code, .. } if code == "device_not_found" => { self.stop_renaming(); self.reload_devices(); }
+                    // The door does not know the route after all: hide the feature, quietly.
+                    Error::Api { status: 404 | 405, .. } => {
+                        self.rename_ok.set(Some(false));
+                        self.stop_renaming();
+                        if let Some(w) = self.settings_win.borrow().as_ref() { self.fill_settings(w); }
+                    }
+                    // A name the door's grammar refuses: keep the line open so it can be fixed.
+                    Error::Api { status: 422, .. } => self.warn(&self.l().t("err_device_name_invalid")),
+                    other => self.warn(&other.describe(&self.l())),
+                },
+            },
             Msg::SignedOut => {
                 if let Some(w) = self.settings_win.borrow().as_ref() { self.fill_settings(w); }
                 self.model.borrow_mut().status = Status::SignedOut;
@@ -329,12 +371,14 @@ impl App {
         if let Some(old) = self.login.borrow_mut().take() { old.cancel.store(true, Ordering::SeqCst); }
         let cancel = Arc::new(AtomicBool::new(false));
         let url = Arc::new(Mutex::new(String::new()));
-        *self.login.borrow_mut() = Some(Login { cancel: cancel.clone(), url: url.clone() });
-        if let Some(w) = self.onboarding.borrow().as_ref() { w.set_signin(1); w.set_signin_error("".into()); }
+        let browser_failed = Arc::new(AtomicBool::new(false));
+        *self.login.borrow_mut() = Some(Login { cancel: cancel.clone(), url: url.clone(), browser_failed: browser_failed.clone() });
+        if let Some(w) = self.onboarding.borrow().as_ref() { w.set_signin(1); w.set_signin_error("".into()); w.set_signin_browser(true); }
         let (env, paths, lang, tx) = (self.env, self.paths.clone(), self.l(), self.msg_tx.clone());
         let device = self.settings().device_name;
         std::thread::spawn(move || {
-            let open = |u: &str| { *url.lock().unwrap() = u.to_string(); sys::open_url(u); };
+            let failed = browser_failed.clone();
+            let open = move |u: &str| { *url.lock().unwrap() = u.to_string(); if !sys::open_url(u) { failed.store(true, Ordering::SeqCst); } };
             let res = service::login(env, &paths, &device, &lang, Duration::from_secs(600), &|| cancel.load(Ordering::SeqCst), &open);
             let _ = tx.send(Msg::Login(res.map(|_| ())));
         });
@@ -529,7 +573,7 @@ impl App {
         w.set_mark(self.mark.clone());
         let app = self.clone();
         w.on_open_folder({ let app = app.clone(); move || app.open_folder() });
-        w.on_open_web({ let app = app.clone(); move || sys::open_url(&app.env.base_url()) });
+        w.on_open_web({ let app = app.clone(); move || { sys::open_url(&app.env.base_url()); } });
         w.on_sync_now({ let app = app.clone(); move || app.send(Command::SyncNow) });
         w.on_toggle_pause({ let app = app.clone(); move || app.toggle_pause() });
         w.on_open_settings({ let app = app.clone(); move || app.show_settings() });
@@ -561,11 +605,18 @@ impl App {
         let _ = w.show();
     }
 
-    /// Computers and spaces come from the server, so they load in the background.
+    /// Computers and spaces come from the server, so they load in the background. The rename
+    /// capability is asked once per run: a door that does not know the route is answered with a
+    /// plain 404, and the feature stays hidden for the whole run.
     fn load_remote(&self) {
         let Some(api) = self.api() else { return };
+        let probe = self.rename_ok.get().is_none();
         let tx = self.msg_tx.clone();
         std::thread::spawn(move || {
+            if probe {
+                // Offline or another refusal is not "unsupported": leave the question open and ask again later.
+                if let Ok(supported) = api.device_rename_supported() { let _ = tx.send(Msg::RenameCapable(supported)); }
+            }
             let _ = tx.send(Msg::Devices(api.devices().map_err(|e| e.to_string())));
             let _ = tx.send(Msg::Spaces(api.overview(None).map(|o| o.spaces).map_err(|e| e.to_string())));
         });
@@ -575,6 +626,20 @@ impl App {
         let lang = self.l();
         let seen = chrono::DateTime::parse_from_rfc3339(&d.last_seen_at).map(|t| fmt::ago(&lang, t.timestamp(), now_secs())).unwrap_or_default();
         DeviceRow { id: d.id.into(), name: d.name.into(), os: d.os.into(), seen: seen.into(), current: d.current }
+    }
+
+    /// Close the rename line, wherever it is.
+    fn stop_renaming(&self) {
+        if let Some(w) = self.settings_win.borrow().as_ref() { w.set_renaming_id("".into()); }
+    }
+
+    /// Ask the server for the computer list again, after a rename or a removal changed it.
+    fn reload_devices(&self) {
+        let Some(api) = self.api() else { return };
+        let tx = self.msg_tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Devices(api.devices().map_err(|e| e.to_string())));
+        });
     }
 
     fn fill_spaces(&self, w: &SettingsWindow) {
@@ -592,7 +657,12 @@ impl App {
         w.set_staging(self.staging());
         let signed_in = self.token().is_some();
         w.set_signed_in(signed_in);
-        w.set_account_line(format!("{} · {}", lang.t("account_signed_in"), s.device_name).into());
+        w.set_rename_supported(self.rename_ok.get() == Some(true));
+        // The account line shows this computer's name as the server knows it, so a rename is visible right away.
+        let shown = if signed_in {
+            self.devices.borrow().iter().find(|d| d.current).map(|d| d.name.clone()).unwrap_or_else(|| s.device_name.clone())
+        } else { s.device_name.clone() };
+        w.set_account_line(format!("{} · {}", lang.t("account_signed_in"), shown).into());
         w.set_sync_folder(s.effective_sync_root(self.env).to_string_lossy().to_string().into());
         self.fill_spaces(w);
         let names = backup::display_names(&s.backups);
@@ -646,6 +716,26 @@ impl App {
             std::thread::spawn(move || {
                 let _ = api.revoke_device(&id);
                 let _ = tx.send(Msg::Devices(api.devices().map_err(|e| e.to_string())));
+            });
+        } });
+        w.on_rename_start({ let (app, weak) = (app.clone(), weak.clone()); move |id| {
+            let Some(w) = weak.upgrade() else { return };
+            let name = app.devices.borrow().iter().find(|d| d.id == id.as_str()).map(|d| d.name.clone()).unwrap_or_default();
+            w.set_rename_text(name.into());
+            w.set_renaming_id(id);
+        } });
+        w.on_rename_cancel({ let (app, weak) = (app.clone(), weak.clone()); move || {
+            if let Some(w) = weak.upgrade() { w.set_renaming_id("".into()); }
+            let _ = app;
+        } });
+        w.on_rename_commit({ let (app, weak) = (app.clone(), weak.clone()); move || {
+            let (Some(api), Some(w), tx) = (app.api(), weak.upgrade(), app.msg_tx.clone()) else { return };
+            let id = w.get_renaming_id().to_string();
+            if id.is_empty() { return; }
+            let name = w.get_rename_text().trim().to_string();
+            if name.is_empty() { w.set_renaming_id("".into()); return; } // an empty line is a quiet cancel
+            std::thread::spawn(move || {
+                let _ = tx.send(Msg::Renamed(api.rename_device(&id, &name).map(|_| name)));
             });
         } });
         w.on_move_folder({ let (app, weak) = (app.clone(), weak.clone()); move || {

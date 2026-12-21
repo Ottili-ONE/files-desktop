@@ -82,6 +82,7 @@ export component OnboardingWindow inherits Window {
     in property <int> signin: 0;            // 0 not started, 1 waiting, 2 failed
     in property <string> signin_error;
     in property <string> signin_url;        // pairing address, shown when the browser stayed shut
+    in property <bool> signin_browser: true; // false when the system refused to open a browser
     in-out property <string> folder;
     in property <string> folder_error;
     in property <[SuggestRow]> suggestions;
@@ -123,11 +124,12 @@ export component OnboardingWindow inherits Window {
         if root.step == 1: VerticalLayout {
             spacing: 14px; vertical-stretch: 1; alignment: start;
             Heading { text: Tr.t("signin_title"); }
-            Muted { text: root.signin == 0 ? Tr.t("signin_button") : Tr.t("signin_body"); }
+            // When the system refused to open a browser, the window says so instead of pointing at a browser.
+            Muted { text: root.signin == 0 ? Tr.t("signin_button") : (root.signin_browser ? Tr.t("signin_body") : Tr.t("signin_no_browser")); }
             if root.signin == 1: HorizontalLayout {
                 spacing: 12px; alignment: start;
                 ProgressIndicator { indeterminate: true; width: 160px; }
-                Muted { text: Tr.t("signin_waiting"); vertical-alignment: center; }
+                Muted { text: root.signin_browser ? Tr.t("signin_waiting") : Tr.t("signin_waiting_any_browser"); vertical-alignment: center; }
             }
             // The pairing address: when no browser opened on its own, it can still be typed
             // into any browser. Read-only so it can be selected and copied but not mistyped.
@@ -337,6 +339,9 @@ export component SettingsWindow inherits Window {
     // account
     in property <string> account_line;
     in property <[DeviceRow]> devices;
+    in property <bool> rename_supported;   // the server's door knows how to rename computers
+    in-out property <string> renaming_id;  // the computer being renamed right now, "" for none
+    in-out property <string> rename_text;  // the new name being typed
     // sync
     in-out property <string> sync_folder;
     in property <[SpaceRow]> spaces;
@@ -359,6 +364,9 @@ export component SettingsWindow inherits Window {
     callback sign_out();
     callback sign_in();
     callback remove_device(string);
+    callback rename_start(string);
+    callback rename_commit();
+    callback rename_cancel();
     callback move_folder();
     callback toggle_space(int, bool);
     callback add_backup();
@@ -414,10 +422,18 @@ export component SettingsWindow inherits Window {
                             spacing: 10px;
                             VerticalLayout {
                                 horizontal-stretch: 1;
-                                Text { text: d.current ? d.name + " (" + Tr.t("account_this_device") + ")" : d.name; font-size: 14px; color: Palette.foreground; }
+                                // While a computer is being renamed, its name gives way to the line being typed.
+                                if d.id == root.renaming_id: LineEdit { text <=> root.rename_text; font-size: 14px; }
+                                if d.id != root.renaming_id: Text { text: d.current ? d.name + " (" + Tr.t("account_this_device") + ")" : d.name; font-size: 14px; color: Palette.foreground; }
                                 Muted { text: d.os + " · " + d.seen; font-size: 12px; }
                             }
-                            if !d.current: Button { text: Tr.t("account_remove_device"); clicked => { root.remove_device(d.id); } }
+                            if d.id == root.renaming_id: HorizontalLayout {
+                                alignment: start; spacing: 8px;
+                                Button { text: Tr.t("account_rename_save"); clicked => { root.rename_commit(); } }
+                                Button { text: Tr.t("account_rename_cancel"); clicked => { root.rename_cancel(); } }
+                            }
+                            if d.id != root.renaming_id && root.rename_supported: Button { text: Tr.t("account_rename_device"); clicked => { root.rename_start(d.id); } }
+                            if !d.current && d.id != root.renaming_id: Button { text: Tr.t("account_remove_device"); clicked => { root.remove_device(d.id); } }
                         }
                     }
                 }
