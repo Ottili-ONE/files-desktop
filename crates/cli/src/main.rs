@@ -191,6 +191,8 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
             match svc.api.rename_device(&session.device_id, name.trim()) {
                 // The name the server kept is the truth, so it is what gets shown back.
                 Ok(kept) => { println!("{}", lang.tf("cli_device_renamed", &[("name", &kept)])); Ok(()) }
+                // This computer was removed while we asked: its token died with it.
+                Err(Error::Api { status: 404, code, .. }) if code == "device_not_found" => { eprintln!("{}", lang.t("err_session_ended")); Err(()) }
                 // A door that does not know the route simply cannot rename computers yet.
                 Err(Error::Api { status: 404 | 405, .. }) => { eprintln!("{}", lang.t("cli_rename_unsupported")); Err(()) }
                 // A name the door's grammar refuses (empty, too long): keep the words honest.
