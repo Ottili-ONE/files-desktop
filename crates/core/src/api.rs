@@ -174,6 +174,7 @@ impl Api {
 
     // ---- bytes
     /// Sends a local file. `existing`: a new version of that file, guarded by the version the client last saw.
+    #[allow(clippy::too_many_arguments)] // the same upload address travels through all three senders below
     pub fn upload(&self, local: &Path, name: &str, media_type: &str, space_id: &str, folder: Option<&str>, existing: Option<(&str, i64)>, on_bytes: &mut dyn FnMut(u64)) -> Result<RemoteFile> {
         let size = std::fs::metadata(local)?.len();
         if size == 0 { return Err(Error::Api { status: 422, code: "empty_file".into(), message: "an empty file cannot be stored".into() }); }
@@ -181,6 +182,7 @@ impl Api {
         self.upload_parts(local, size, name, media_type, space_id, folder, existing, on_bytes)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn upload_small(&self, local: &Path, name: &str, media_type: &str, space_id: &str, folder: Option<&str>, existing: Option<(&str, i64)>, on_bytes: &mut dyn FnMut(u64)) -> Result<RemoteFile> {
         let bytes = std::fs::read(local)?;
         let mut q: Vec<(&str, String)> = vec![("name", name.to_string()), ("type", media_type.to_string()), ("space_id", space_id.to_string())];

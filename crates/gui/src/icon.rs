@@ -37,7 +37,7 @@ pub fn rgba(size: u32, badge: Badge) -> Vec<u8> {
 /// The same picture as ARGB32 in network byte order (what the Linux tray protocol wants).
 pub fn argb(size: u32, badge: Badge) -> Vec<u8> {
     let mut v = rgba(size, badge);
-    for p in v.chunks_exact_mut(4) { p.rotate_right(1); }
+    for p in v.as_chunks_mut::<4>().0 { p.rotate_right(1); }
     v
 }
 

@@ -46,7 +46,6 @@ jobs:
           path: target/screenshots
       - name: Clippy
         run: cargo clippy --workspace --locked --features ottili-files-gui/headless -- -D warnings
-        continue-on-error: true
       - name: Release build
         run: cargo build --release --locked -p ottili-files-gui -p ottili-files-cli
       - name: Upload binaries
