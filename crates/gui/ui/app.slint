@@ -342,6 +342,7 @@ export component SettingsWindow inherits Window {
     in property <bool> rename_supported;   // the server's door knows how to rename computers
     in-out property <string> renaming_id;  // the computer being renamed right now, "" for none
     in-out property <string> rename_text;  // the new name being typed
+    in-out property <string> removing_id;  // the computer whose removal waits for a yes, "" for none
     // sync
     in-out property <string> sync_folder;
     in property <[SpaceRow]> spaces;
@@ -363,7 +364,9 @@ export component SettingsWindow inherits Window {
 
     callback sign_out();
     callback sign_in();
-    callback remove_device(string);
+    callback remove_start(string);     // show the confirm line on that computer
+    callback remove_confirm(string);   // the yes: the computer leaves the account
+    callback remove_cancel();
     callback rename_start(string);
     callback rename_commit();
     callback rename_cancel();
@@ -426,14 +429,21 @@ export component SettingsWindow inherits Window {
                                 if d.id == root.renaming_id: LineEdit { text <=> root.rename_text; font-size: 14px; }
                                 if d.id != root.renaming_id: Text { text: d.current ? d.name + " (" + Tr.t("account_this_device") + ")" : d.name; font-size: 14px; color: Palette.foreground; }
                                 Muted { text: d.os + " · " + d.seen; font-size: 12px; }
+                                // Removing is for real: while it waits for the yes, the row says what it means.
+                                if d.id == root.removing_id: Text { text: Tr.t("account_remove_hint"); font-size: 12px; color: Palette.foreground; wrap: word-wrap; }
                             }
                             if d.id == root.renaming_id: HorizontalLayout {
                                 alignment: start; spacing: 8px;
                                 Button { text: Tr.t("account_rename_save"); clicked => { root.rename_commit(); } }
                                 Button { text: Tr.t("account_rename_cancel"); clicked => { root.rename_cancel(); } }
                             }
-                            if d.id != root.renaming_id && root.rename_supported: Button { text: Tr.t("account_rename_device"); clicked => { root.rename_start(d.id); } }
-                            if !d.current && d.id != root.renaming_id: Button { text: Tr.t("account_remove_device"); clicked => { root.remove_device(d.id); } }
+                            if d.id == root.removing_id: HorizontalLayout {
+                                alignment: start; spacing: 8px;
+                                Button { text: Tr.t("account_remove_confirm"); clicked => { root.remove_confirm(d.id); } }
+                                Button { text: Tr.t("account_remove_cancel"); clicked => { root.remove_cancel(); } }
+                            }
+                            if d.id != root.renaming_id && d.id != root.removing_id && root.rename_supported: Button { text: Tr.t("account_rename_device"); clicked => { root.rename_start(d.id); } }
+                            if !d.current && d.id != root.renaming_id && d.id != root.removing_id: Button { text: Tr.t("account_remove_device"); clicked => { root.remove_start(d.id); } }
                         }
                     }
                 }

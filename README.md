@@ -8,6 +8,7 @@ This repository holds the **client only**. What a person may see, share or store
 contains no business logic and talks to the public Ottili Files API.
 
 Languages: English, Deutsch, Français, Español, Italiano, Nederlands, Português, Polski.
+What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
 ## Try it
 
@@ -52,7 +53,8 @@ The CI runs this on Windows, macOS and Linux, so what you see is what ships.
   folder last backed up, and a desktop notification says when a backup finished.
 - Sign-in by pairing this computer through the browser (PKCE on a loopback address). The device token lives in the
   system keychain (Windows, macOS) or in a private file (Linux). A device can be renamed or removed from the settings
-  (or with `ottili-files device rename <name>`), when the server supports it. If no
+  (or with `ottili-files device rename <name>`), when the server supports it; removing asks first — the row says what
+  it means and waits for an explicit yes. If no
   browser opens, the pairing address is shown in the window so you can type it into any browser.
 - Tray icon with status, start at sign-in, desktop notifications for "signed out", "many files removed",
   "a file was changed in two places" and "some files could not be synced". The panel shows when the server is
@@ -63,7 +65,7 @@ The CI runs this on Windows, macOS and Linux, so what you see is what ships.
 - File manager: a sidebar entry with the Ottili Files picture on Windows (like OneDrive) and Linux
   (Nautilus, Nemo, Thunar, Dolphin). macOS has no supported way to add a sidebar favourite from a program.
 
-## Known limits (version 0.1)
+## Known limits (version 0.2)
 
 - Renaming this computer does not move its backup folder: backups stay under `Computer backups/<old name>/` on the
   server until that folder is created again under the new name.

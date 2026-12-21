@@ -24,24 +24,30 @@ Builds are **not signed**: Windows SmartScreen and macOS Gatekeeper will warn
    passes locally.
 2. **Bump the version.** One line: `version` under `[workspace.package]` in `Cargo.toml`.
    The app shows this same version in Settings → Advanced and in `ottili-files --version`.
-3. **Commit and push;** wait for CI green on the commit.
-4. **Tag and draft the release** (owner's action): tag the commit `vX.Y.Z` and create a GitHub
+   Regenerate `Cargo.lock` (`cargo update -w`). The version line lives on Settings → Advanced and
+   in `ottili-files --version`; the committed `docs/screenshots/` set is a stable subset without
+   that tab, so a version bump alone changes no screenshot (re-render all 20 with
+   `ottili-files-screenshots` to confirm the rest is byte-stable).
+3. **Write the CHANGELOG entry.** `CHANGELOG.md` is kept per version, newest first; the entry
+   prepared for the upcoming version gets its real date when the tag is made.
+4. **Commit and push;** wait for CI green on the commit.
+5. **Tag and draft the release** (owner's action): tag the commit `vX.Y.Z` and create a GitHub
    release for it as a **draft** (title, e.g. "Ottili Files desktop app 0.2.0"). The release must
    exist before the workflow runs — the workflow never creates or deletes releases.
-5. **Run the release workflow** (Actions → Release → Run workflow):
-   - `tag`: the tag from step 4 (e.g. `v0.2.0`).
+6. **Run the release workflow** (Actions → Release → Run workflow):
+   - `tag`: the tag from step 5 (e.g. `v0.2.0`).
    - `upload`: leave on.
    The workflow builds Linux, Windows and macOS in parallel and attaches every artifact,
    then writes `SHA256SUMS.txt`. Re-running it for the same tag replaces the artifacts (`--clobber`).
-6. **Verify the artifacts** on each operating system before publishing the release:
+7. **Verify the artifacts** on each operating system before publishing the release:
    - Linux: install the `.deb` (`sudo apt install ./ottili-files_*.deb`), check the app starts,
      the sidebar entry appears, `ottili-files --version` prints the version; remove it again.
    - Windows: run the installer as a normal user, check the shortcuts, the "Apps & features" entry,
      first-run sign-in, then uninstall and confirm the folder is gone but the settings in the home
      folder survive (a reinstall must pick them up).
    - macOS: open the `.dmg`, drag to Applications, start once (Gatekeeper: right-click → Open).
-7. **Publish the release** (owner's action) and note the known limits below in the release notes.
-8. **Smoke against the real server** with one signed-in computer per platform: create a file in the
+8. **Publish the release** (owner's action) and note the known limits below in the release notes.
+9. **Smoke against the real server** with one signed-in computer per platform: create a file in the
    sync folder, see it arrive; change it on the web, see it arrive back. Read-only use of
    `files.staging.ottili.one` is fine for this; never run destructive tests against it.
 
@@ -55,6 +61,8 @@ A dry run that builds everything without touching a release: Actions → Release
 - Builds are unsigned (SmartScreen / Gatekeeper warnings).
 - No automatic update check: people update by downloading the new release, as in "Try it" in the README.
 - The Windows installer script is exercised by the release workflow itself; its first release run is
-  the verification (the Linux `.deb` and the macOS `.dmg` scripts are proven by earlier releases).
+  the verification. The Linux `.deb`/tarball script and the macOS `.dmg` script are verified
+  locally on the release commit before the tag (v0.1.0 shipped a tarball, not a `.deb`; the
+  workflow is the first run that builds every artifact from one tagged commit).
 - No AppImage/Flatpak yet: the `.deb` and the tarball cover Debian/Ubuntu and everything else.
 - Empty files cannot be stored by the server yet and are skipped.
