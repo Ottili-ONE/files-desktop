@@ -96,6 +96,7 @@ tab_advanced = "Avançado"
 
 account_computer = "Este computador"
 account_signed_in = "Sessão iniciada"
+account_signed_out = "Sessão encerrada"
 account_sign_out = "Terminar sessão neste computador"
 account_sign_out_hint = "Os ficheiros ficam na sua pasta. A sincronização para até iniciar sessão novamente."
 account_devices = "Os seus computadores"

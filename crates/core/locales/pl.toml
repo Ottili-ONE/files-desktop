@@ -96,6 +96,7 @@ tab_advanced = "Zaawansowane"
 
 account_computer = "Ten komputer"
 account_signed_in = "Zalogowano"
+account_signed_out = "Wylogowano"
 account_sign_out = "Wyloguj ten komputer"
 account_sign_out_hint = "Pliki zostają w Twoim folderze. Synchronizacja zatrzyma się do czasu ponownego zalogowania."
 account_devices = "Twoje komputery"

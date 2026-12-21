@@ -96,6 +96,7 @@ tab_advanced = "Advanced"
 
 account_computer = "This computer"
 account_signed_in = "Signed in"
+account_signed_out = "Not signed in"
 account_sign_out = "Sign out of this computer"
 account_sign_out_hint = "Files stay in your folder. Syncing stops until you sign in again."
 account_devices = "Your computers"

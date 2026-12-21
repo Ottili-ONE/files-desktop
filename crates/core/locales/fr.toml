@@ -96,6 +96,7 @@ tab_advanced = "Avancé"
 
 account_computer = "Cet ordinateur"
 account_signed_in = "Connecté"
+account_signed_out = "Déconnecté"
 account_sign_out = "Déconnecter cet ordinateur"
 account_sign_out_hint = "Les fichiers restent dans votre dossier. La synchronisation s’arrête jusqu’à la prochaine connexion."
 account_devices = "Vos ordinateurs"
