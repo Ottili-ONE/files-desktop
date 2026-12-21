@@ -28,6 +28,7 @@ headless = ["slint/unstable-fontique-011"]
 
 [dependencies]
 ottili-files-core = { path = "../core" }
+log = "0.4"
 slint = { version = "1", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
 # Slint draws text through fontique; this keeps it from needing fontconfig headers at build time (it is loaded at run time).
 fontique = { version = "=0.11.1", features = ["fontconfig-dlopen"] }

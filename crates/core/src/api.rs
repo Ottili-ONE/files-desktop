@@ -144,12 +144,16 @@ impl Api {
         Ok(parse_overview(&self.get(&path)?))
     }
     /// The newest change number of the company: a cheap "did anything happen" signal for the poller.
-    pub fn change_head(&self) -> Result<u64> {
-        let mut after = 0u64;
+    ///
+    /// Pages from `since` — the last cursor this client stored — so an idle poll normally costs
+    /// one request instead of walking the whole company history from the beginning.
+    pub fn change_head(&self, since: u64) -> Result<u64> {
+        let mut after = since;
         for _ in 0..200 {
             let v = self.get(&format!("/api/sync/changes?after={after}&limit=500"))?;
             let next = v.get("next_cursor").and_then(|c| c.as_u64().or_else(|| c.as_str().and_then(|x| x.parse().ok()))).unwrap_or(after);
             let more = v.get("has_more").and_then(Value::as_bool).unwrap_or(false);
+            if next <= after { break; } // a server that repeats itself must not spin
             after = next;
             if !more { break; }
         }

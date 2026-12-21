@@ -8,7 +8,7 @@ use ottili_files_core::fmt;
 use ottili_files_core::i18n::Lang;
 use ottili_files_core::secrets::TokenStore;
 use ottili_files_core::service::{self, LoginFailure, Service};
-use ottili_files_core::store::now_secs;
+use ottili_files_core::store::{now_secs, Store};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -54,6 +54,8 @@ fn take_value(args: &mut Vec<String>, flag: &str) -> Option<String> {
 
 fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> {
     let paths = Paths::for_env(env).map_err(|e| eprintln!("{e}"))?;
+    ottili_files_core::logging::start(&paths);
+    log::info!("ottili-files {} ({} profile)", env!("CARGO_PKG_VERSION"), env.profile());
     let mut settings = Settings::load(&paths.settings_file());
     let lang = Lang::from_setting(lang_arg.as_deref().or(settings.language.as_deref()).unwrap_or(""));
     let fail = |e: Error| { eprintln!("{}", lang.tf("cli_error", &[("message", &describe(&lang, &e))])); };
@@ -85,8 +87,18 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
             }
             println!("{}: {}", lang.t("sync_folder"), svc.sync_root().display());
             if let Some(t) = svc.store.kv_get("last_sync").and_then(|v| v.parse().ok()) { println!("{}", lang.tf("status_last_sync", &[("time", &fmt::ago(&lang, t, now_secs()))])); } else { println!("{}", lang.t("status_never")); }
-            if let Ok(ov) = svc.api.overview(None) { if let Some(q) = ov.quota { println!("{}", lang.tf("quota_used", &[("used", &fmt::bytes(q.used_bytes)), ("total", &fmt::bytes(q.soft_limit_bytes))])); } }
-            for b in &svc.settings.backups { println!("  {} {}", if b.enabled { "•" } else { "◦" }, b.path.display()); }
+            if let Ok(ov) = svc.api.overview(None) { if let Some(q) = ov.quota {
+                // Same rule as the window: the hard limit wins when both are set; no limit, no line.
+                let limit = if q.hard_limit_bytes > 0 { q.hard_limit_bytes } else { q.soft_limit_bytes };
+                if limit > 0 { println!("{}", lang.tf("quota_used", &[("used", &fmt::bytes(q.used_bytes)), ("total", &fmt::bytes(limit))])); }
+            } }
+            for b in &svc.settings.backups {
+                let last = svc.store.kv_get(&format!("backup_last:backup:{}", b.id))
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .map(|at| format!("  · {}", lang.tf("backup_last", &[("time", &fmt::ago(&lang, at, now_secs()))])))
+                    .unwrap_or_default();
+                println!("  {} {}{}", if b.enabled { "•" } else { "◦" }, b.path.display(), last);
+            }
             println!("\n{}", lang.t("activity_title"));
             for a in svc.store.recent(8).unwrap_or_default() { println!("  {}  {}  {}", fmt::ago(&lang, a.at, now_secs()), a.kind, a.path); }
             Ok(())
@@ -121,6 +133,7 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
                     Update::Status(Status::SignedOut) => { println!("{}", lang.t("cli_not_signed_in")); handle.send(Command::Quit); break; }
                     Update::Status(Status::Attention { detail }) => println!("{} {detail}", lang.t("status_attention")),
                     Update::Item { kind, path, ok, .. } => println!("  {} {kind} {path}", if ok { "✓" } else { "✗" }),
+                    Update::BackupDone { pair, .. } => println!("  ✓ {}", lang.tf("notify_backup_done", &[("name", &backup::pair_name(&settings.backups, &pair))])),
                     _ => {}
                 }
             }
@@ -134,7 +147,16 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
         }
         ["backup", "list"] => {
             if settings.backups.is_empty() { println!("{}", lang.t("backup_empty")); }
-            for b in &settings.backups { println!("{} {}", if b.enabled { "•" } else { "◦" }, b.path.display()); }
+            let store = Store::open(&paths.state_db()).ok();
+            let now = now_secs();
+            for b in &settings.backups {
+                let last = store.as_ref()
+                    .and_then(|st| st.kv_get(&format!("backup_last:backup:{}", b.id)))
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .map(|at| format!("  · {}", lang.tf("backup_last", &[("time", &fmt::ago(&lang, at, now))])))
+                    .unwrap_or_default();
+                println!("{} {}{}", if b.enabled { "•" } else { "◦" }, b.path.display(), last);
+            }
             Ok(())
         }
         ["backup", "suggest"] => {
@@ -170,6 +192,8 @@ fn absolute(p: &str) -> PathBuf {
     let path = PathBuf::from(p);
     if path.is_absolute() { path } else { std::env::current_dir().map(|d| d.join(&path)).unwrap_or(path) }
 }
+
+
 
 fn describe(lang: &Lang, e: &Error) -> String {
     match e {

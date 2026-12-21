@@ -37,6 +37,13 @@ jobs:
         run: cargo build --workspace --locked --all-targets --features ottili-files-gui/headless
       - name: Test
         run: cargo test --workspace --locked --features ottili-files-gui/headless
+      - name: GUI smoke test (draw every screen headless, on this operating system too)
+        run: cargo run --locked --features ottili-files-gui/headless --bin ottili-files-screenshots -- target/screenshots en
+      - name: Upload screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: ottili-files-screenshots-${{ runner.os }}
+          path: target/screenshots
       - name: Clippy
         run: cargo clippy --workspace --locked --features ottili-files-gui/headless -- -D warnings
         continue-on-error: true

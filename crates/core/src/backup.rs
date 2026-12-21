@@ -67,6 +67,19 @@ pub fn remote_prefix(device: &str, folder_name: &str) -> String {
     format!("{}/{}/{}", BACKUP_ROOT, clean_part(device), clean_part(folder_name))
 }
 
+/// The name a backup pair goes by — the same label the sync engine gives it (`backup:<folder id>`).
+/// Enabled folders are numbered among themselves, as the engine does; a folder that is no longer
+/// enabled falls back to its own name, and an unknown id to the id itself.
+pub fn pair_name(folders: &[BackupFolder], pair: &str) -> String {
+    let id = pair.strip_prefix("backup:").unwrap_or(pair);
+    let enabled: Vec<BackupFolder> = folders.iter().filter(|b| b.enabled).cloned().collect();
+    let names = display_names(&enabled);
+    if let Some(i) = enabled.iter().position(|b| b.id == id) { return names[i].clone(); }
+    folders.iter().find(|b| b.id == id)
+        .and_then(|b| b.path.file_name().map(|n| n.to_string_lossy().to_string()))
+        .unwrap_or_else(|| id.to_string())
+}
+
 /// Why a folder cannot be a backup source (checked when it is added).
 pub fn check_source(path: &Path, sync_root: &Path) -> Result<(), &'static str> {
     if !path.is_dir() { return Err("not_a_folder"); }
@@ -92,6 +105,20 @@ mod tests {
     fn prefix_has_the_documented_shape() {
         assert_eq!(remote_prefix("My Laptop", "Notes"), "Computer backups/My Laptop/Notes");
         assert_eq!(remote_prefix("a/b", "c"), "Computer backups/a-b/c");
+    }
+
+    #[test]
+    fn a_pair_is_named_the_way_the_engine_labels_it() {
+        let docs = folder_for(Path::new("/home/a/Documents"));
+        let mut pics = folder_for(Path::new("/home/a/Pictures"));
+        pics.enabled = false;
+        let all = vec![docs.clone(), pics.clone()];
+        // numbering counts only the enabled folders, as service::pairs does
+        assert_eq!(pair_name(&all, &format!("backup:{}", docs.id)), "Documents");
+        // a disabled folder falls back to its own file name
+        assert_eq!(pair_name(&all, &format!("backup:{}", pics.id)), "Pictures");
+        // an unknown id is shown as it is
+        assert_eq!(pair_name(&[], "backup:bk_nope"), "bk_nope");
     }
 
     #[test]

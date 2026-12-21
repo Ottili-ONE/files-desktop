@@ -25,16 +25,31 @@ ottili-files-app --lang de     force a language
 
 Builds are not signed yet: Windows SmartScreen and macOS Gatekeeper will warn. On macOS use right-click → Open.
 
+## Screenshots
+
+| Status panel | Sign-in (the address stays visible if no browser opens) | Settings |
+| --- | --- | --- |
+| ![The status panel](docs/screenshots/panel-ok.png) | ![Signing in](docs/screenshots/onboarding-1.png) | ![Sync settings](docs/screenshots/settings-1.png) |
+
+Every screen can be drawn without a display, in any of the eight languages:
+`cargo run -p ottili-files-gui --features headless --bin ottili-files-screenshots -- <dir> [lang]`.
+The CI runs this on Windows, macOS and Linux, so what you see is what ships.
+
 ## What it does
 
 - Two-way sync of one folder with the spaces you choose; conflicts keep both versions (a "conflicted copy").
 - Safety: a large batch of deletions is held until you confirm; deletions go to the system trash; downloads are
   written to a temporary file first.
 - Backup of whole computer folders into `Computer backups/<this computer>/` in your private space. Backups only
-  upload; you can choose to keep files in the backup after you delete them here.
+  upload; you can choose to keep files in the backup after you delete them here. The settings show when each
+  folder last backed up, and a desktop notification says when a backup finished.
 - Sign-in by pairing this computer through the browser (PKCE on a loopback address). The device token lives in the
-  system keychain (Windows, macOS) or in a private file (Linux). A device can be removed from the settings.
-- Tray icon with status, start at sign-in, desktop notifications for "signed out" and "many files removed".
+  system keychain (Windows, macOS) or in a private file (Linux). A device can be removed from the settings. If no
+  browser opens, the pairing address is shown in the window so you can type it into any browser.
+- Tray icon with status, start at sign-in, desktop notifications for "signed out", "many files removed",
+  "a file was changed in two places" and "some files could not be synced". The panel shows when the server is
+  not reachable, even while nothing is syncing.
+- A support log (`client.log`) in the data folder, written from the first line on, including panics.
 - File manager: a sidebar entry with the Ottili Files picture on Windows (like OneDrive) and Linux
   (Nautilus, Nemo, Thunar, Dolphin). macOS has no supported way to add a sidebar favourite from a program.
 
@@ -61,6 +76,25 @@ If an older dependency does not support your Rust version, use `CARGO_RESOLVER_I
 Layout: `crates/core` (sync engine, API client, no UI), `crates/cli` (command line), `crates/gui` (Slint interface,
 tray, file manager integration). `cargo run -p ottili-files-gui --features headless --bin ottili-files-screenshots -- <dir> [lang]`
 draws every screen into PNG files.
+
+## Troubleshooting
+
+- **The browser did not open during sign-in.** The window shows the pairing address — type it into any browser.
+- **"Needs your attention".** Open Ottili Files: the window names the file and the reason. The recent-activity
+  list keeps the last 30 events. Most common causes: the server is unreachable (it retries by itself), or a name
+  cannot be used on this computer (the file is left out, nothing is lost).
+- **"No connection".** Shown while the server cannot be reached, even when nothing is syncing. Syncing resumes
+  by itself; nothing is deleted while offline.
+- **Both versions of a file are kept.** When a file changed here and there at the same time, the older local
+  version is renamed to `… (conflict copy <computer> <time>)` and the server version stays. Nothing is lost.
+- **Many files were removed?** Large batches of deletions are held back until you confirm them in the window.
+  Deletions that go through land in the system trash, not the void.
+- **Where is my data?** Settings → Advanced → Open data folder (state database, log file, token). The sync
+  folder itself is where you put it during setup; change it in Settings → Sync.
+- **Something looks wrong?** Settings → Advanced → Reset sync memory makes the next run compare everything
+  again. It forgets what was synced; it never deletes files.
+- **Windows SmartScreen / macOS Gatekeeper warn.** The builds are not signed yet (see above). Right-click → Open
+  on macOS; More info → Run anyway on Windows.
 
 ## Licence
 

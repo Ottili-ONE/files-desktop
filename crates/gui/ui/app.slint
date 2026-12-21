@@ -81,6 +81,7 @@ export component OnboardingWindow inherits Window {
     in-out property <int> step: 0;          // 0 welcome, 1 sign in, 2 folder, 3 backup, 4 done
     in property <int> signin: 0;            // 0 not started, 1 waiting, 2 failed
     in property <string> signin_error;
+    in property <string> signin_url;        // pairing address, shown when the browser stayed shut
     in-out property <string> folder;
     in property <string> folder_error;
     in property <[SuggestRow]> suggestions;
@@ -127,6 +128,13 @@ export component OnboardingWindow inherits Window {
                 spacing: 12px; alignment: start;
                 ProgressIndicator { indeterminate: true; width: 160px; }
                 Muted { text: Tr.t("signin_waiting"); vertical-alignment: center; }
+            }
+            // The pairing address: when no browser opened on its own, it can still be typed
+            // into any browser. Read-only so it can be selected and copied but not mistyped.
+            if root.signin == 1 && root.signin_url != "": VerticalLayout {
+                spacing: 4px; alignment: start;
+                Muted { text: Tr.t("signin_url_hint"); font-size: 12px; }
+                LineEdit { text: root.signin_url; read-only: true; font-size: 12px; }
             }
             if root.signin == 2: Text { text: root.signin_error; color: #c43d3d; font-size: 14px; wrap: word-wrap; }
             if root.signin == 1: HorizontalLayout {
