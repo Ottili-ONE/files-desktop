@@ -715,11 +715,24 @@ impl App {
             app.send(Command::Reload);
         } });
         w.on_sign_in({ let app = app.clone(); move || app.sign_in() });
-        w.on_remove_device({ let app = app.clone(); move |id| {
+        w.on_remove_start({ let weak = weak.clone(); move |id| {
+            let Some(w) = weak.upgrade() else { return };
+            w.set_removing_id(id);
+        } });
+        w.on_remove_cancel({ let weak = weak.clone(); move || {
+            if let Some(w) = weak.upgrade() { w.set_removing_id("".into()); }
+        } });
+        w.on_remove_confirm({ let (app, weak) = (app.clone(), weak.clone()); move |id| {
+            if let Some(w) = weak.upgrade() { w.set_removing_id("".into()); }
+            // This computer's own row never offers Remove, and a stray call for it would sign this
+            // computer out: it is ignored rather than obeyed.
+            if app.devices.borrow().iter().any(|d| d.id == id.as_str() && d.current) { return; }
             let (Some(api), tx) = (app.api(), app.msg_tx.clone()) else { return };
             let id = id.to_string();
             std::thread::spawn(move || {
                 let _ = api.revoke_device(&id);
+                // The door's list is the truth afterwards: whatever happened to the request, the
+                // window shows the computers that are really there.
                 let _ = tx.send(Msg::Devices(api.devices().map_err(|e| e.to_string())));
             });
         } });
