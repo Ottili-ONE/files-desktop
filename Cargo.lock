@@ -3557,7 +3557,7 @@ dependencies = [
 
 [[package]]
 name = "ottili-files-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "log",
  "ottili-files-core",
@@ -3566,7 +3566,7 @@ dependencies = [
 
 [[package]]
 name = "ottili-files-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3595,7 +3595,7 @@ dependencies = [
 
 [[package]]
 name = "ottili-files-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "auto-launch",
  "chrono",
