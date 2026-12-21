@@ -168,29 +168,47 @@ impl App {
         let mut changed = false;
         let mut reload_activity = false;
         let updates: Vec<Update> = self.daemon.borrow().as_ref().map(|d| d.updates.try_iter().collect()).unwrap_or_default();
-        let mut say: Vec<&str> = vec![];
+        let lang = self.l();
+        let mut say: Vec<String> = vec![]; // fully composed notification bodies
         for u in updates {
             let mut m = self.model.borrow_mut();
             match u {
                 Update::Status(s) => {
                     if matches!(s, Status::Idle { .. } | Status::Attention { .. }) { reload_activity = true; }
-                    if matches!(s, Status::SignedOut) && !matches!(m.status, Status::SignedOut) { say.push("notify_signed_out"); }
+                    if matches!(s, Status::SignedOut) && !matches!(m.status, Status::SignedOut) { say.push(lang.t("notify_signed_out")); }
+                    if let Status::Attention { detail } = &s {
+                        // A round ended with a real error: the person should hear about it, not only see it.
+                        if !detail.is_empty() && !matches!(m.status, Status::Attention { .. }) { say.push(lang.t("notify_error")); }
+                    }
                     m.status = s;
                 }
-                Update::Item { .. } => reload_activity = true,
+                Update::Item { kind, path, .. } => {
+                    reload_activity = true;
+                    if kind == "conflict" {
+                        let name = Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(path);
+                        say.push(lang.tf("notify_conflict", &[("name", &name)]));
+                    }
+                }
                 Update::Quota(q) => m.quota = Some(q),
                 Update::Held(h) => {
-                    if h > 0 && m.held == 0 { say.push("notify_held"); }
+                    if h > 0 && m.held == 0 { say.push(lang.t("notify_held")); }
                     m.held = h;
                 }
             }
             changed = true;
         }
         if !say.is_empty() && self.settings().notifications {
-            let lang = self.l();
-            for key in say { notify::show(&lang.t("notify_title"), &lang.t(key)); }
+            let title = lang.t("notify_title");
+            for body in &say { notify::show(&title, body); }
         }
         if reload_activity { self.load_activity(); }
+
+        // Keep the pairing address visible while sign-in is pending: when no browser opened on
+        // its own, the person can still type it into any browser.
+        if let (Some(w), Some(l)) = (self.onboarding.borrow().as_ref(), self.login.borrow().as_ref()) {
+            let url = l.url.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if !url.is_empty() && &*w.get_signin_url() != url.as_str() { w.set_signin_url(url.into()); }
+        }
 
         while let Ok(c) = self.tray_rx.try_recv() { self.on_tray(c); }
         while let Ok(m) = self.msg_rx.try_recv() { self.on_msg(m); }

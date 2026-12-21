@@ -23,6 +23,9 @@ fn main() {
     }
     let env = if staging { Env::Staging } else { Env::Prod };
     let Ok(paths) = Paths::for_env(env) else { eprintln!("Ottili Files: no folder for its data"); std::process::exit(1) };
+    // A support log in the data folder, from the very first line on.
+    let log_path = ottili_files_core::logging::start(&paths);
+    log::info!("ottili-files-app {} starting ({} profile), log: {}", env!("CARGO_PKG_VERSION"), env.profile(), log_path.display());
     // One app per profile: a second start asks the first one to show its window and ends.
     let Some(_lock) = InstanceLock::acquire(&paths) else { app::request_show(&paths); return };
     std::process::exit(app::run(app::Options { env, lang, background }));

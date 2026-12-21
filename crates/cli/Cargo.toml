@@ -11,3 +11,4 @@ path = "src/main.rs"
 [dependencies]
 ottili-files-core = { path = "../core" }
 webbrowser = "1"
+log = "0.4"

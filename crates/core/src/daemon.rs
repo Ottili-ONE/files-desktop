@@ -85,10 +85,11 @@ fn say(u: &Sender<Update>, s: Status) { let _ = u.send(Update::Status(s)); }
 fn run(env: Env, cmds: Receiver<Command>, out: Sender<Update>) {
     let control = Arc::new(Control::new());
     let dirty = Arc::new(AtomicI64::new(0)); // unix millis of the last local change we have not synced yet
-    let mut last_sync: Option<i64>;
+    let mut last_sync: Option<i64> = None;
     let mut backoff = 0u32;
     let mut force = true; // first round right away
     let mut confirm = false;
+    let mut offline = false; // we already told the person "no connection"; only tell them again when it changes
     let mut watcher: Option<notify::RecommendedWatcher> = None;
     let mut watch_key = String::new();
     let mut svc: Option<Service> = None;
@@ -123,16 +124,49 @@ fn run(env: Env, cmds: Receiver<Command>, out: Sender<Update>) {
         let Some(s) = svc.as_ref() else { continue };
         if s.settings.paused { say(&out, Status::Paused); continue; }
 
+        // The poll doubles as the connection check: ask the server where its change feed stands,
+        // starting from the cursor of the last round. "No connection" then shows up even when
+        // nothing local changed and no sync round is due.
+        let since = stored_head(&s.store);
+        let head = match s.api.change_head(since) {
+            Ok(h) => {
+                if offline {
+                    offline = false;
+                    log::info!("the server is reachable again");
+                    // Clear the "no connection" warning even when no sync round is due.
+                    say(&out, Status::Idle { last_sync });
+                }
+                Some(h)
+            }
+            Err(e) if e.is_transient() => {
+                if !offline {
+                    offline = true;
+                    log::warn!("the server is not reachable: {e}");
+                    say(&out, Status::Offline);
+                }
+                None
+            }
+            Err(Error::SessionEnded) | Err(Error::NotSignedIn) => {
+                log::warn!("the server ended this computer's session");
+                TokenStore::new(env, &s.paths).clear();
+                svc = None;
+                say(&out, Status::SignedOut);
+                continue;
+            }
+            Err(e) => { log::warn!("change feed error: {e}"); None }
+        };
+
         let local_changed = {
             let t = dirty.load(Ordering::SeqCst);
             t != 0 && now_millis() - t >= 2000 // quiet for two seconds
         };
-        let due = force || local_changed || remote_changed(s);
+        let remote_changed = head.is_some_and(|h| h != since);
+        let due = force || local_changed || remote_changed;
         if !due { continue; }
 
-        let before = s.api.change_head().ok();
         dirty.store(0, Ordering::SeqCst);
         control.reset();
+        log::info!("sync round started ({} local, {} remote changes)", if local_changed { 1 } else { 0 }, if remote_changed { 1 } else { 0 });
         say(&out, Status::Syncing { done: 0, total: 0, current: String::new() });
         let mut emit = |e: Event| match e {
             Event::Progress { done, total, current, .. } => say(&out, Status::Syncing { done, total, current }),
@@ -145,30 +179,47 @@ fn run(env: Env, cmds: Receiver<Command>, out: Sender<Update>) {
         match res {
             Ok(sum) => {
                 backoff = 0;
+                offline = false;
                 last_sync = Some(now_secs());
-                if let Some(h) = before { s.store.kv_set("change_head", &h.to_string()).ok(); }
+                // Remember where the feed stood before the round. Changes that arrived while it
+                // ran stay newer than this and are picked up by the next poll.
+                if let Some(h) = head { s.store.kv_set("change_head", &h.to_string()).ok(); }
                 s.store.kv_set("last_sync", &now_secs().to_string()).ok();
                 if let Some(q) = sum.quota { let _ = out.send(Update::Quota(q)); }
                 let _ = out.send(Update::Held(sum.report.held_deletions));
-                if sum.report.failed > 0 || !sum.errors.is_empty() {
-                    let detail = sum.report.first_error.clone().or_else(|| sum.errors.first().map(|(_, e)| e.to_string())).unwrap_or_default();
+                let r = &sum.report;
+                log::info!("round finished: {} uploaded, {} downloaded, {} removed, {} conflicts, {} held, {} failed",
+                    r.uploaded, r.downloaded, r.deleted, r.conflicts, r.held_deletions, r.failed);
+                if r.failed > 0 || !sum.errors.is_empty() {
+                    let detail = r.first_error.clone().or_else(|| sum.errors.first().map(|(_, e)| e.to_string())).unwrap_or_default();
+                    log::warn!("round finished with errors: {detail}");
                     say(&out, Status::Attention { detail });
-                } else if sum.report.held_deletions > 0 {
+                } else if r.held_deletions > 0 {
                     say(&out, Status::Attention { detail: String::new() });
                 } else {
                     say(&out, Status::Idle { last_sync });
                 }
             }
             Err(Error::SessionEnded) | Err(Error::NotSignedIn) => {
+                log::warn!("signed out: the session is gone");
                 TokenStore::new(env, &s.paths).clear();
                 svc = None;
                 say(&out, Status::SignedOut);
             }
-            Err(e) if e.is_transient() => { backoff += 1; say(&out, Status::Offline); }
-            Err(e) => { backoff += 1; say(&out, Status::Attention { detail: e.to_string() }); }
+            Err(e) if e.is_transient() => {
+                backoff += 1;
+                if !offline { offline = true; log::warn!("sync failed, the server is not reachable: {e}"); }
+                say(&out, Status::Offline);
+            }
+            Err(e) => { backoff += 1; log::warn!("sync failed: {e}"); say(&out, Status::Attention { detail: e.to_string() }); }
         }
     }
     drop(watcher);
+}
+
+/// The change-feed cursor stored with the last round (0 = never synced).
+fn stored_head(store: &crate::store::Store) -> u64 {
+    store.kv_get("change_head").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0)
 }
 
 fn now_millis() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0) }
@@ -177,13 +228,6 @@ fn set_paused(svc: &mut Option<Service>, paused: bool) {
     if let Some(s) = svc.as_mut() {
         s.settings.paused = paused;
         let _ = s.settings.save(&s.paths.settings_file());
-    }
-}
-
-fn remote_changed(s: &Service) -> bool {
-    match s.api.change_head() {
-        Ok(h) => s.store.kv_get("change_head").and_then(|v| v.parse::<u64>().ok()) != Some(h),
-        Err(_) => false,
     }
 }
 

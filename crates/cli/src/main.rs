@@ -54,6 +54,8 @@ fn take_value(args: &mut Vec<String>, flag: &str) -> Option<String> {
 
 fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> {
     let paths = Paths::for_env(env).map_err(|e| eprintln!("{e}"))?;
+    ottili_files_core::logging::start(&paths);
+    log::info!("ottili-files {} ({} profile)", env!("CARGO_PKG_VERSION"), env.profile());
     let mut settings = Settings::load(&paths.settings_file());
     let lang = Lang::from_setting(lang_arg.as_deref().or(settings.language.as_deref()).unwrap_or(""));
     let fail = |e: Error| { eprintln!("{}", lang.tf("cli_error", &[("message", &describe(&lang, &e))])); };

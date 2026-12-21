@@ -69,6 +69,7 @@ fn action_key(kind: &str) -> Option<&'static str> {
         "error" => "act_error",
         "skipped" => "act_skipped",
         "held" => "act_held",
+        "retry" => "act_retry",
         _ => return None,
     })
 }
@@ -77,12 +78,25 @@ fn action_key(kind: &str) -> Option<&'static str> {
 fn reason(kind: &str, detail: &str, lang: &Lang) -> String {
     match kind {
         "skipped" => { let key = format!("skip_{detail}"); let t = lang.t(&key); if t == key { String::new() } else { t } }
-        "error" => match detail {
-            "session_ended" => lang.t("err_session_ended"),
-            "offline" => lang.t("err_offline"),
-            "digest_mismatch" => lang.t("err_digest"),
-            _ => String::new(),
-        },
+        // Errors arrive either as the short code the engine emitted ("http_500") or as the full
+        // message the store kept ("the server refused (500 …)"). Codes are for logs, not for
+        // people: translate the known ones, hide the bare ones, and show real sentences.
+        "error" => {
+            let known = match detail {
+                "session_ended" | "not_signed_in" => Some("err_session_ended"),
+                "offline" => Some("err_offline"),
+                "digest_mismatch" => Some("err_digest"),
+                _ => None,
+            };
+            if let Some(key) = known { return lang.t(key); }
+            let detail = detail.trim();
+            let reads_like_a_message = detail.chars().any(|c| c.is_whitespace() || c == '(' || c == ':');
+            if detail.is_empty() || !reads_like_a_message { return String::new(); }
+            const LIMIT: usize = 110;
+            if detail.chars().count() <= LIMIT { return detail.to_string(); }
+            let head: String = detail.chars().take(LIMIT).collect();
+            format!("{head}…")
+        }
         _ => String::new(),
     }
 }
@@ -153,13 +167,19 @@ mod tests {
     #[test]
     fn activity_rows_use_words_not_codes() {
         let items = vec![
-            ActivityItem { id: 2, at: 990, kind: "skipped".into(), path: "x.bin".into(), detail: "too_large".into(), ok: true },
-            ActivityItem { id: 1, at: 100, kind: "error".into(), path: "y.txt".into(), detail: "http_500".into(), ok: false },
+            ActivityItem { id: 4, at: 990, kind: "skipped".into(), path: "x.bin".into(), detail: "too_large".into(), ok: true },
+            ActivityItem { id: 3, at: 100, kind: "error".into(), path: "y.txt".into(), detail: "http_500".into(), ok: false },
+            ActivityItem { id: 2, at: 950, kind: "error".into(), path: "z.txt".into(), detail: "the server refused (413 ): file too large".into(), ok: false },
+            ActivityItem { id: 1, at: 990, kind: "retry".into(), path: "w.txt".into(), detail: "changed on the server meanwhile".into(), ok: true },
         ];
         let rows = activity_rows(&items, &en(), 1000);
         assert_eq!(rows[0].detail.as_str(), "Left out · larger than your limit · just now");
         assert_eq!(rows[1].detail.as_str(), "Could not sync · 15 min ago");
         assert!(!rows[1].ok);
+        // A real sentence from the store is worth showing, truncated to one line.
+        assert_eq!(rows[2].detail.as_str(), "Could not sync · the server refused (413 ): file too large · 1 min ago");
+        // A version conflict is not a failure: the run will plan the file again.
+        assert_eq!(rows[3].detail.as_str(), "Will try again · just now");
     }
 
     #[test]

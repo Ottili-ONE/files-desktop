@@ -46,6 +46,10 @@ fn item(kind: &str, path: &str, detail: &str, ok: bool, ago: i64) -> ActivityIte
     ActivityItem { id: 0, at: 1_000_000 - ago, kind: kind.into(), path: path.into(), detail: detail.into(), ok }
 }
 
+fn is_font(p: &Path) -> bool {
+    matches!(p.extension().map(|x| x.to_string_lossy().to_lowercase()), Some(e) if e == "ttf" || e == "otf")
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let out = PathBuf::from(args.first().map(String::as_str).unwrap_or("screenshots"));
@@ -55,11 +59,45 @@ fn main() {
     slint::platform::set_platform(Box::new(Headless)).unwrap();
 
     // The machine that draws these has no font service; give Slint the same family everywhere.
+    // Prefer the Lato files the design uses, then any font in the given directory, then the
+    // system font folders — so this also works on a CI machine without Lato installed.
     {
         use slint::fontique_011::{fontique, shared_collection};
         let mut c = shared_collection();
+        let mut register = |p: &Path| {
+            match std::fs::read(p) {
+                Ok(bytes) => { c.register_fonts(fontique::Blob::new(std::sync::Arc::new(bytes)), None); true }
+                Err(_) => false,
+            }
+        };
+        let mut found = 0;
         for name in ["Lato-Regular.ttf", "Lato-Bold.ttf", "Lato-Medium.ttf", "Lato-Semibold.ttf"] {
-            if let Ok(bytes) = std::fs::read(font_dir.join(name)) { c.register_fonts(fontique::Blob::new(std::sync::Arc::new(bytes)), None); }
+            if register(&font_dir.join(name)) { found += 1; }
+        }
+        if found == 0 {
+            if let Ok(entries) = std::fs::read_dir(&font_dir) {
+                let mut files: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path())
+                    .filter(|p| is_font(p))
+                    .collect();
+                files.sort();
+                for p in files.into_iter().take(4) { if register(&p) { found += 1; } }
+            }
+        }
+        if found == 0 {
+            'roots: for root in ["/usr/share/fonts", "/System/Library/Fonts", "/Library/Fonts", "C:\\Windows\\Fonts"] {
+                let mut stack = vec![PathBuf::from(root)];
+                while let Some(dir) = stack.pop() {
+                    let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+                    for e in entries.filter_map(|e| e.ok()) {
+                        let p = e.path();
+                        if p.is_dir() { stack.push(p); }
+                        else if is_font(&p) && register(&p) {
+                            found += 1;
+                            if found >= 2 { break 'roots; }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -80,7 +118,10 @@ fn main() {
             SuggestRow { name: lang.t("backup_name_documents").into(), path: "/home/anna/Documents".into(), checked: true },
             SuggestRow { name: lang.t("backup_name_pictures").into(), path: "/home/anna/Pictures".into(), checked: false },
         ])));
-        if step == 1 { w.set_signin(1); }
+        if step == 1 {
+            w.set_signin(1);
+            w.set_signin_url("https://files.ottili.one/desktop/authorize?client_id=ottili-files&state=9b2f".into());
+        }
         shoot(&w, 520, 600, &out.join(format!("onboarding-{step}.png")));
     }
     {

@@ -8,6 +8,7 @@ pub mod error;
 pub mod fmt;
 pub mod i18n;
 pub mod ignore;
+pub mod logging;
 pub mod model;
 pub mod pairing;
 pub mod plan;

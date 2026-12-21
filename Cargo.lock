@@ -3565,6 +3565,7 @@ dependencies = [
 name = "ottili-files-cli"
 version = "0.1.0"
 dependencies = [
+ "log",
  "ottili-files-core",
  "webbrowser",
 ]
@@ -3609,6 +3610,7 @@ dependencies = [
  "chrono",
  "fontique",
  "ksni",
+ "log",
  "notify-rust",
  "ottili-files-core",
  "png 0.17.16",
