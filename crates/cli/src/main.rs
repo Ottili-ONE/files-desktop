@@ -91,9 +91,8 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
             println!("{}: {}", lang.t("sync_folder"), svc.sync_root().display());
             if let Some(t) = svc.store.kv_get("last_sync").and_then(|v| v.parse().ok()) { println!("{}", lang.tf("status_last_sync", &[("time", &fmt::ago(&lang, t, now_secs()))])); } else { println!("{}", lang.t("status_never")); }
             if let Ok(ov) = svc.api.overview(None) { if let Some(q) = ov.quota {
-                // Same rule as the window: the hard limit wins when both are set; no limit, no line.
-                let limit = if q.hard_limit_bytes > 0 { q.hard_limit_bytes } else { q.soft_limit_bytes };
-                if limit > 0 { println!("{}", lang.tf("quota_used", &[("used", &fmt::bytes(q.used_bytes)), ("total", &fmt::bytes(limit))])); }
+                // The same rule as the window lives in core, so both faces can never drift apart.
+                if let Some((text, _)) = fmt::quota_line(&q, &lang) { println!("{text}"); }
             } }
             for b in &svc.settings.backups {
                 let last = svc.store.kv_get(&format!("backup_last:backup:{}", b.id))

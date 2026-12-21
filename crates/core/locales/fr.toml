@@ -137,7 +137,7 @@ advanced_ignore = "Noms qui ne sont jamais synchronisés"
 
 notify_title = "Ottili Files"
 notify_conflict = "« {name} » a été modifié à deux endroits. Les deux versions sont conservées."
-notify_signed_out = "Cet ordinateur a été déconnecté. Cliquez pour vous reconnecter."
+notify_signed_out = "Cet ordinateur a été déconnecté. Ouvrez Ottili Files pour vous reconnecter."
 notify_error = "Certains fichiers n’ont pas pu être synchronisés."
 notify_held = "De nombreux fichiers ont été supprimés. Ouvrez Ottili Files pour confirmer."
 notify_backup_done = "La sauvegarde de « {name} » est terminée."

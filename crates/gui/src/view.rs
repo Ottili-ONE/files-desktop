@@ -113,9 +113,7 @@ pub fn activity_rows(items: &[ActivityItem], lang: &Lang, now: i64) -> Vec<Activ
 }
 
 pub fn quota_text(q: &Quota, lang: &Lang) -> Option<(String, f32)> {
-    let limit = if q.hard_limit_bytes > 0 { q.hard_limit_bytes } else { q.soft_limit_bytes };
-    if limit == 0 { return None; }
-    Some((lang.tf("quota_used", &[("used", &fmt::bytes(q.used_bytes)), ("total", &fmt::bytes(limit))]), fmt::fraction(q.used_bytes, limit)))
+    fmt::quota_line(q, lang)
 }
 
 pub fn fill_panel(w: &PanelWindow, m: &Model, lang: &Lang, staging: bool, now: i64) {

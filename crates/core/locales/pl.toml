@@ -137,7 +137,7 @@ advanced_ignore = "Nazwy, które nigdy nie są synchronizowane"
 
 notify_title = "Ottili Files"
 notify_conflict = "„{name}” zmieniono w dwóch miejscach. Obie wersje zostały zachowane."
-notify_signed_out = "Ten komputer został wylogowany. Kliknij, aby zalogować się ponownie."
+notify_signed_out = "Ten komputer został wylogowany. Otwórz Ottili Files, aby zalogować się ponownie."
 notify_error = "Nie udało się zsynchronizować niektórych plików."
 notify_held = "Usunięto wiele plików. Otwórz Ottili Files, aby to potwierdzić."
 notify_backup_done = "Kopia „{name}” jest gotowa."

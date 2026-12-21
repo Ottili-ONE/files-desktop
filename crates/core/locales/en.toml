@@ -137,7 +137,7 @@ advanced_ignore = "Names that are never synced"
 
 notify_title = "Ottili Files"
 notify_conflict = "“{name}” was changed in two places. Both versions are kept."
-notify_signed_out = "This computer was signed out. Click to sign in again."
+notify_signed_out = "This computer was signed out. Open Ottili Files to sign in again."
 notify_error = "Some files could not be synced."
 notify_held = "Many files were removed. Open Ottili Files to confirm."
 notify_backup_done = "Backup of “{name}” is complete."

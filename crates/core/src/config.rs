@@ -96,7 +96,19 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(path: &Path) -> Settings {
-        std::fs::read_to_string(path).ok().and_then(|s| toml::from_str(&s).ok()).unwrap_or_default()
+        let text = match std::fs::read_to_string(path) { Ok(t) => t, Err(_) => return Settings::default() }; // missing: first start
+        match toml::from_str(&text) {
+            Ok(s) => s,
+            Err(e) => {
+                // A broken file must not silently reset every choice: say so in the support log, once per run.
+                use std::sync::atomic::{AtomicBool, Ordering};
+                static WARNED: AtomicBool = AtomicBool::new(false);
+                if !WARNED.swap(true, Ordering::Relaxed) {
+                    log::warn!("the settings file could not be read, starting from the defaults: {} ({e})", path.display());
+                }
+                Settings::default()
+            }
+        }
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         let text = toml::to_string_pretty(self).map_err(|e| Error::other(e.to_string()))?;
@@ -138,6 +150,13 @@ mod tests {
         std::fs::write(&f, "language = \"fr\"\nfuture_field = 1\n").unwrap();
         assert_eq!(Settings::load(&f).language.as_deref(), Some("fr"));
         assert!(Settings::load(&dir.path().join("nope.toml")).poll_seconds > 0);
+    }
+    #[test]
+    fn a_broken_settings_file_falls_back_to_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("s.toml");
+        std::fs::write(&f, "this is not toml [[[\n").unwrap();
+        assert_eq!(Settings::load(&f), Settings::default());
     }
     #[test]
     fn staging_flag_points_at_staging() {
