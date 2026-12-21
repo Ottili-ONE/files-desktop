@@ -171,14 +171,20 @@ pub enum LoginFailure { Cancelled, Denied, TimedOut, Failed }
 /// `open` shows the address to the person (normally by opening the browser); it also receives the address
 /// so a window can offer "open the page again". Returns the device id.
 pub fn login(env: Env, paths: &Paths, device_name: &str, lang: &Lang, timeout: Duration, cancelled: &dyn Fn() -> bool, open: &dyn Fn(&str)) -> std::result::Result<String, LoginFailure> {
-    let pairing = crate::pairing::Pairing::start(&env.base_url(), device_name).map_err(|_| LoginFailure::Failed)?;
+    let pairing = crate::pairing::Pairing::start(&env.base_url(), device_name)
+        .map_err(|e| { log::warn!("sign-in could not start: {e}"); LoginFailure::Failed })?;
     open(&pairing.authorize_url());
     let page = |ok: bool| crate::pairing::result_page(lang, ok);
     match pairing.wait(timeout, cancelled, &page) {
-        Ok((token, device_id)) => { TokenStore::new(env, paths).set(&token).map_err(|_| LoginFailure::Failed)?; Ok(device_id) }
+        Ok((token, device_id)) => {
+            TokenStore::new(env, paths).set(&token)
+                .map_err(|e| { log::warn!("the device token could not be stored: {e}"); LoginFailure::Failed })?;
+            Ok(device_id)
+        }
         Err(Error::Other(m)) if m == "cancelled" => Err(LoginFailure::Cancelled),
         Err(Error::Other(m)) if m == "denied" => Err(LoginFailure::Denied),
         Err(Error::Other(m)) if m == "timeout" => Err(LoginFailure::TimedOut),
-        Err(_) => Err(LoginFailure::Failed),
+        // The window can only say "did not work"; the support log keeps what actually happened.
+        Err(e) => { log::warn!("sign-in did not complete: {e}"); Err(LoginFailure::Failed) }
     }
 }
