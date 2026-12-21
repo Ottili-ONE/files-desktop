@@ -120,6 +120,14 @@ mod tests {
     }
 
     #[test]
+    fn the_windows_installer_icon_is_the_built_in_picture() {
+        // packaging/windows/ottili-files.ico feeds the NSIS installer; it must stay the mark-256 picture.
+        let committed = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/windows/ottili-files.ico"))
+            .expect("packaging/windows/ottili-files.ico");
+        assert_eq!(committed, ico_file());
+    }
+
+    #[test]
     fn argb_moves_alpha_first() {
         let (r, a) = (rgba(16, Badge::None), argb(16, Badge::None));
         let i = (8 * 16 + 8) * 4;

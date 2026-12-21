@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Ottili Files
+GenericName=File sync and backup
+Comment=Keep a folder in sync with your Ottili Files spaces and back up your folders
+Exec=ottili-files-app
+Icon=ottili-files
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=files;sync;backup;ottili;
+StartupNotify=true

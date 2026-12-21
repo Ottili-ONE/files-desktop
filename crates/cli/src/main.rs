@@ -26,10 +26,12 @@ Commands:
   backup add <folder> Start backing up a folder into your private space
   backup remove <folder>
   open-web            Open Ottili Files in the browser
+  version             Print the version
 
 Options:
   --staging           Use the test server (separate sign-in and folder)
   --lang <code>       en, de, fr, es, it, nl, pt, pl (default: your computer's language)
+  --version, -V       Print the version
 ";
 
 fn main() {
@@ -62,6 +64,7 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
     let cmd: Vec<&str> = args.iter().map(String::as_str).collect();
     match cmd.as_slice() {
         [] | ["help"] | ["--help"] | ["-h"] => { print!("{HELP}"); Ok(()) }
+        ["version"] | ["--version"] | ["-V"] => { println!("{}", env!("CARGO_PKG_VERSION")); Ok(()) }
         ["login"] => {
             let open = |url: &str| {
                 println!("{}\n  {url}", lang.t("cli_open_browser"));
