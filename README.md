@@ -41,7 +41,8 @@ The CI runs this on Windows, macOS and Linux, so what you see is what ships.
 - Safety: a large batch of deletions is held until you confirm; deletions go to the system trash; downloads are
   written to a temporary file first.
 - Backup of whole computer folders into `Computer backups/<this computer>/` in your private space. Backups only
-  upload; you can choose to keep files in the backup after you delete them here.
+  upload; you can choose to keep files in the backup after you delete them here. The settings show when each
+  folder last backed up, and a desktop notification says when a backup finished.
 - Sign-in by pairing this computer through the browser (PKCE on a loopback address). The device token lives in the
   system keychain (Windows, macOS) or in a private file (Linux). A device can be removed from the settings. If no
   browser opens, the pairing address is shown in the window so you can type it into any browser.

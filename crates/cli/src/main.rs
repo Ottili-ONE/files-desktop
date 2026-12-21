@@ -8,7 +8,7 @@ use ottili_files_core::fmt;
 use ottili_files_core::i18n::Lang;
 use ottili_files_core::secrets::TokenStore;
 use ottili_files_core::service::{self, LoginFailure, Service};
-use ottili_files_core::store::now_secs;
+use ottili_files_core::store::{now_secs, Store};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -136,7 +136,16 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
         }
         ["backup", "list"] => {
             if settings.backups.is_empty() { println!("{}", lang.t("backup_empty")); }
-            for b in &settings.backups { println!("{} {}", if b.enabled { "•" } else { "◦" }, b.path.display()); }
+            let store = Store::open(&paths.state_db()).ok();
+            let now = now_secs();
+            for b in &settings.backups {
+                let last = store.as_ref()
+                    .and_then(|st| st.kv_get(&format!("backup_last:backup:{}", b.id)))
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .map(|at| format!("  · {}", lang.tf("backup_last", &[("time", &fmt::ago(&lang, at, now))])))
+                    .unwrap_or_default();
+                println!("{} {}{}", if b.enabled { "•" } else { "◦" }, b.path.display(), last);
+            }
             Ok(())
         }
         ["backup", "suggest"] => {

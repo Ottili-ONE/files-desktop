@@ -45,6 +45,8 @@ pub enum Update {
     Quota(Quota),
     /// Deletions waiting for the person's OK (0 = none).
     Held(usize),
+    /// A backup folder finished uploading something (`pair` is its pair id, `at` the time).
+    BackupDone { pair: String, at: i64 },
 }
 
 pub struct Handle {
@@ -171,6 +173,10 @@ fn run(env: Env, cmds: Receiver<Command>, out: Sender<Update>) {
         let mut emit = |e: Event| match e {
             Event::Progress { done, total, current, .. } => say(&out, Status::Syncing { done, total, current }),
             Event::Item { kind, path, ok, detail } => { let _ = out.send(Update::Item { kind, path, ok, detail }); }
+            Event::Finished { pair, report } if pair.starts_with("backup:") => {
+                let at = now_secs();
+                if note_backup(&s.store, &pair, &report, at) { let _ = out.send(Update::BackupDone { pair, at }); }
+            }
             _ => {}
         };
         let res = s.sync_once(&control, confirm, &mut emit);
@@ -222,6 +228,13 @@ fn stored_head(store: &crate::store::Store) -> u64 {
     store.kv_get("change_head").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0)
 }
 
+/// Remember when a backup folder last really moved something. Only a round that changed files
+/// counts, so an idle check does not make an old backup look fresh. Returns whether to announce.
+fn note_backup(store: &crate::store::Store, pair: &str, report: &crate::engine::Report, at: i64) -> bool {
+    if report.changed() == 0 { return false; }
+    store.kv_set(&format!("backup_last:{pair}"), &at.to_string()).is_ok()
+}
+
 fn now_millis() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0) }
 
 fn set_paused(svc: &mut Option<Service>, paused: bool) {
@@ -256,6 +269,22 @@ fn make_watcher(s: &Service, dirty: Arc<AtomicI64>) -> Option<notify::Recommende
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_backup_that_moved_something_counts_as_the_last_backup() {
+        let t = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(&t.path().join("state.db")).unwrap();
+        let idle = crate::engine::Report::default();
+        assert!(!note_backup(&store, "backup:bk_1", &idle, 100));
+        assert_eq!(store.kv_get("backup_last:backup:bk_1"), None);
+        let mut moved = crate::engine::Report::default();
+        moved.uploaded = 3;
+        assert!(note_backup(&store, "backup:bk_1", &moved, 200));
+        assert_eq!(store.kv_get("backup_last:backup:bk_1").as_deref(), Some("200"));
+        // a later idle round must not overwrite the time of the last real backup
+        assert!(!note_backup(&store, "backup:bk_1", &idle, 300));
+        assert_eq!(store.kv_get("backup_last:backup:bk_1").as_deref(), Some("200"));
+    }
 
     #[test]
     fn a_second_instance_cannot_take_the_lock() {

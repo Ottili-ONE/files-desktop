@@ -184,8 +184,9 @@ fn main() {
             SpaceRow { id: "c".into(), name: "Ottili GmbH".into(), included: true },
             SpaceRow { id: "t".into(), name: "Marketing".into(), included: false },
         ])));
+        let last = lang.tf("backup_last", &[("time", &lang.t("time_just_now"))]);
         w.set_backups(ModelRc::new(VecModel::from(vec![
-            BackupRow { id: "a".into(), name: lang.t("backup_name_documents").into(), path: "/home/anna/Documents".into(), enabled: true, keep_deleted: true, last: "".into() },
+            BackupRow { id: "a".into(), name: lang.t("backup_name_documents").into(), path: "/home/anna/Documents".into(), enabled: true, keep_deleted: true, last: last.into() },
             BackupRow { id: "b".into(), name: lang.t("backup_name_pictures").into(), path: "/home/anna/Pictures".into(), enabled: true, keep_deleted: false, last: "".into() },
         ])));
         w.set_backup_where(lang.tf("backup_where", &[("path", "Computer backups/Anna's laptop")]).into());

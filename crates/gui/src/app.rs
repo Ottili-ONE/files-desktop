@@ -142,6 +142,17 @@ impl App {
         if let Some(st) = &self.store { self.model.borrow_mut().activity = st.recent(30).unwrap_or_default(); }
     }
 
+    /// The name a backup folder goes by, the same way the sync engine labels it.
+    fn backup_name(&self, id: &str) -> String {
+        let s = self.settings();
+        let enabled: Vec<_> = s.backups.iter().filter(|b| b.enabled).cloned().collect();
+        let names = backup::display_names(&enabled);
+        if let Some(i) = enabled.iter().position(|b| b.id == id) { return names[i].clone(); }
+        s.backups.iter().find(|b| b.id == id)
+            .and_then(|b| b.path.file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_else(|| id.to_string())
+    }
+
     fn warn(&self, text: &str) {
         let _ = rfd::MessageDialog::new().set_level(rfd::MessageLevel::Warning).set_title(self.l().t("app_name")).set_description(text).set_buttons(rfd::MessageButtons::Ok).show();
     }
@@ -167,6 +178,7 @@ impl App {
 
         let mut changed = false;
         let mut reload_activity = false;
+        let mut backup_done = false;
         let updates: Vec<Update> = self.daemon.borrow().as_ref().map(|d| d.updates.try_iter().collect()).unwrap_or_default();
         let lang = self.l();
         let mut say: Vec<String> = vec![]; // fully composed notification bodies
@@ -194,6 +206,11 @@ impl App {
                     if h > 0 && m.held == 0 { say.push(lang.t("notify_held")); }
                     m.held = h;
                 }
+                Update::BackupDone { pair, .. } => {
+                    backup_done = true;
+                    let id = pair.strip_prefix("backup:").unwrap_or(&pair);
+                    say.push(lang.tf("notify_backup_done", &[("name", &self.backup_name(id))]));
+                }
             }
             changed = true;
         }
@@ -202,6 +219,8 @@ impl App {
             for body in &say { notify::show(&title, body); }
         }
         if reload_activity { self.load_activity(); }
+        // The settings list shows when each folder last backed up; keep it current while open.
+        if backup_done { if let Some(w) = self.settings_win.borrow().as_ref() { self.fill_settings(w); } }
 
         // Keep the pairing address visible while sign-in is pending: when no browser opened on
         // its own, the person can still type it into any browser.
@@ -584,8 +603,14 @@ impl App {
         w.set_sync_folder(s.effective_sync_root(self.env).to_string_lossy().to_string().into());
         self.fill_spaces(w);
         let names = backup::display_names(&s.backups);
+        let now = now_secs();
+        let last_of = |id: &str| self.store.as_ref()
+            .and_then(|st| st.kv_get(&format!("backup_last:backup:{id}")))
+            .and_then(|v| v.parse::<i64>().ok())
+            .map(|at| lang.tf("backup_last", &[("time", &fmt::ago(&lang, at, now))]))
+            .unwrap_or_default();
         let rows: Vec<BackupRow> = s.backups.iter().zip(names).map(|(b, name)| BackupRow {
-            id: b.id.clone().into(), name: name.into(), path: b.path.to_string_lossy().to_string().into(), enabled: b.enabled, keep_deleted: b.keep_deleted, last: "".into(),
+            id: b.id.clone().into(), name: name.into(), path: b.path.to_string_lossy().to_string().into(), enabled: b.enabled, keep_deleted: b.keep_deleted, last: last_of(&b.id).into(),
         }).collect();
         w.set_backups(ModelRc::new(VecModel::from(rows)));
         w.set_backup_where(lang.tf("backup_where", &[("path", &format!("{}/{}", backup::BACKUP_ROOT, s.device_name))]).into());
