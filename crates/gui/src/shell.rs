@@ -7,7 +7,6 @@
 //! * Windows: a navigation-pane entry (like OneDrive's) written under `HKEY_CURRENT_USER` with `reg.exe`.
 //! * macOS: Finder offers no supported way to add a sidebar favourite from a program, so nothing is added
 //!   there; the folder is still opened from the app and from the Dock/menu bar icon.
-use crate::icon;
 use ottili_files_core::config::{Env, Paths};
 use std::path::{Path, PathBuf};
 
@@ -48,6 +47,7 @@ fn percent_encode_path(p: &str) -> String {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
+    use crate::icon;
 
     fn home() -> Result<PathBuf, String> { std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| "no home folder".to_string()) }
     fn config_home() -> Result<PathBuf, String> { Ok(std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or(home()?.join(".config"))) }
@@ -114,6 +114,7 @@ mod linux {
 #[cfg(target_os = "windows")]
 mod windows {
     use super::*;
+    use crate::icon;
     use std::process::Command;
 
     fn guid(env: Env) -> &'static str { if env.is_staging() { "{6A3F0E52-5D1B-4C7E-9B0A-2F4D6C81E7A4}" } else { "{B1C4D7E9-3A52-4F68-8D0B-5E9A21C7F3D6}" } }
@@ -165,6 +166,7 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::icon;
     #[test]
     fn the_ico_wraps_the_png_and_points_at_it() {
         let ico = icon::ico_file();
