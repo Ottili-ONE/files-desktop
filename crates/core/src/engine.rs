@@ -202,6 +202,7 @@ impl<'a> Exec<'a> {
         Ok(Some(made.id))
     }
 
+    #[allow(clippy::too_many_arguments)] // the whole remembered state of one file, as the store keeps it
     fn remember_file(&self, rel: &str, remote_id: &str, version: i64, remote_digest: &str, local_digest: &str, size: u64, mtime: i64) -> Result<()> {
         self.ctx.store.put(self.pid(), rel, &Base { kind: Kind::File, remote_id: remote_id.into(), remote_version: version, remote_digest: remote_digest.into(), local_digest: local_digest.into(), size, mtime_ns: mtime })
     }
@@ -323,7 +324,7 @@ impl<'a> Exec<'a> {
         if let Some(dir) = dest.parent() { std::fs::create_dir_all(dir)?; }
         let tmp = dest.with_file_name(format!(".{}.ottili-partial", file_name(path)));
         let down = &mut self.down;
-        let digest = self.ctx.backend.download(&r.id, &tmp, &r.digest, &mut |n| down.take(n)).map_err(|e| { let _ = std::fs::remove_file(&tmp); e })?;
+        let digest = self.ctx.backend.download(&r.id, &tmp, &r.digest, &mut |n| down.take(n)).inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })?;
         std::fs::rename(&tmp, &dest).map_err(|e| { let _ = std::fs::remove_file(&tmp); Error::Io(e) })?;
         let meta = std::fs::metadata(&dest)?;
         self.remember_file(path, &r.id, r.version, &r.digest, &digest, meta.len(), mtime_ns(&meta))?;

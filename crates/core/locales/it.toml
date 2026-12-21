@@ -137,7 +137,7 @@ advanced_ignore = "Nomi che non vengono mai sincronizzati"
 
 notify_title = "Ottili Files"
 notify_conflict = "«{name}» è stato modificato in due posti. Entrambe le versioni sono conservate."
-notify_signed_out = "Questo computer è stato disconnesso. Fai clic per accedere di nuovo."
+notify_signed_out = "Questo computer è stato disconnesso. Apri Ottili Files per accedere di nuovo."
 notify_error = "Alcuni file non sono stati sincronizzati."
 notify_held = "Sono stati rimossi molti file. Apri Ottili Files per confermare."
 notify_backup_done = "Il backup di «{name}» è completato."

@@ -230,7 +230,7 @@ impl App {
             if self.settings().onboarded { self.show_panel(); } else { self.show_onboarding(false); }
         }
         // "5 min ago" must keep moving even when nothing else happens
-        if changed || n % 40 == 0 { self.refresh(); }
+        if changed || n.is_multiple_of(40) { self.refresh(); }
     }
 
     fn refresh(&self) {

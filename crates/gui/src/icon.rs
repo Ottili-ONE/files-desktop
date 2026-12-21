@@ -37,7 +37,7 @@ pub fn rgba(size: u32, badge: Badge) -> Vec<u8> {
 /// The same picture as ARGB32 in network byte order (what the Linux tray protocol wants).
 pub fn argb(size: u32, badge: Badge) -> Vec<u8> {
     let mut v = rgba(size, badge);
-    for p in v.chunks_exact_mut(4) { p.rotate_right(1); }
+    for p in v.as_chunks_mut::<4>().0 { p.rotate_right(1); }
     v
 }
 
@@ -117,6 +117,14 @@ mod tests {
         let corner = (48 * 64 + 48) * 4;
         assert_ne!(a[corner..corner + 4], b[corner..corner + 4]);
         assert_eq!(a[..4], b[..4]);
+    }
+
+    #[test]
+    fn the_windows_installer_icon_is_the_built_in_picture() {
+        // packaging/windows/ottili-files.ico feeds the NSIS installer; it must stay the mark-256 picture.
+        let committed = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/windows/ottili-files.ico"))
+            .expect("packaging/windows/ottili-files.ico");
+        assert_eq!(committed, ico_file());
     }
 
     #[test]

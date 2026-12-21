@@ -40,8 +40,7 @@ pub fn name_ok_on(os: Os, name: &str) -> bool {
         const RESERVED: &[&str] = &["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
         if RESERVED.contains(&stem.as_str()) { return false; }
     }
-    if os == Os::MacOs && name.contains(':') { return false; }
-    true
+    !(os == Os::MacOs && name.contains(':'))
 }
 
 /// Name of the copy that keeps a local version when both sides changed: `report (conflict copy Laptop 2026-12-20 20-41).docx`.

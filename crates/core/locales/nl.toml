@@ -137,7 +137,7 @@ advanced_ignore = "Namen die nooit worden gesynchroniseerd"
 
 notify_title = "Ottili Files"
 notify_conflict = "“{name}” is op twee plekken gewijzigd. Beide versies zijn bewaard."
-notify_signed_out = "Deze computer is afgemeld. Klik om je opnieuw aan te melden."
+notify_signed_out = "Deze computer is afgemeld. Open Ottili Files om je opnieuw aan te melden."
 notify_error = "Sommige bestanden konden niet worden gesynchroniseerd."
 notify_held = "Er zijn veel bestanden verwijderd. Open Ottili Files om dit te bevestigen."
 notify_backup_done = "De back-up van “{name}” is voltooid."

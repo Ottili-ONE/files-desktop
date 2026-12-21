@@ -137,7 +137,7 @@ advanced_ignore = "Namen, die nie abgeglichen werden"
 
 notify_title = "Ottili Files"
 notify_conflict = "„{name}“ wurde an zwei Stellen geändert. Beide Versionen bleiben erhalten."
-notify_signed_out = "Dieser Computer wurde abgemeldet. Klicke, um dich wieder anzumelden."
+notify_signed_out = "Dieser Computer wurde abgemeldet. Öffne Ottili Files, um dich wieder anzumelden."
 notify_error = "Einige Dateien konnten nicht abgeglichen werden."
 notify_held = "Viele Dateien wurden entfernt. Öffne Ottili Files, um das zu bestätigen."
 notify_backup_done = "Die Sicherung von „{name}“ ist abgeschlossen."

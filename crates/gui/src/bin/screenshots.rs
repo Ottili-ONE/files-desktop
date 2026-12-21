@@ -105,7 +105,9 @@ fn main() {
     let mark = icon::image(128, Badge::None);
     let now = 1_000_000;
 
-    // first run
+    // first run — the sign-in screen (step 1) holds the only animated widget in the app,
+    // the indeterminate ProgressIndicator, and its phase follows the wall clock, so
+    // onboarding-1.png is not byte-stable between runs. Every other screen is.
     for step in 0..=4 {
         let w = OnboardingWindow::new().unwrap();
         install_text!(w, shared); bump_text!(w, 1);

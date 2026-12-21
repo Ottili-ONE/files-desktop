@@ -1,4 +1,5 @@
 //! Small human-readable formats shared by the window, the tray and the command line.
+use crate::api::Quota;
 use crate::i18n::Lang;
 
 /// `1536` → `1.5 KB`. Decimal units like the file managers of macOS and most Linux desktops.
@@ -26,6 +27,14 @@ pub fn fraction(used: u64, limit: u64) -> f32 {
     if limit == 0 { 0.0 } else { (used as f64 / limit as f64).clamp(0.0, 1.0) as f32 }
 }
 
+/// The quota line the window and the command line show: the hard limit wins when both are set;
+/// `None` when there is no limit at all and there is nothing to show.
+pub fn quota_line(q: &Quota, lang: &Lang) -> Option<(String, f32)> {
+    let limit = if q.hard_limit_bytes > 0 { q.hard_limit_bytes } else { q.soft_limit_bytes };
+    if limit == 0 { return None; }
+    Some((lang.tf("quota_used", &[("used", &bytes(q.used_bytes)), ("total", &bytes(limit))]), fraction(q.used_bytes, limit)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,5 +59,14 @@ mod tests {
         assert_eq!(fraction(5, 0), 0.0);
         assert_eq!(fraction(50, 100), 0.5);
         assert_eq!(fraction(500, 100), 1.0);
+    }
+    #[test]
+    fn quota_prefers_the_hard_limit_and_hides_without_any() {
+        let en = Lang::from_setting("en");
+        let q = |hard, soft| Quota { used_bytes: 500_000_000, soft_limit_bytes: soft, hard_limit_bytes: hard, max_file_bytes: 0, state: String::new() };
+        let (text, f) = quota_line(&q(2_000_000_000, 1_000_000_000), &en).unwrap();
+        assert_eq!(text, "500 MB of 2.0 GB used");
+        assert!((f - 0.25).abs() < 1e-6);
+        assert!(quota_line(&q(0, 0), &en).is_none());
     }
 }

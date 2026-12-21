@@ -11,14 +11,21 @@ Languages: English, Deutsch, Français, Español, Italiano, Nederlands, Portugu�
 
 ## Try it
 
-Download the build for your system from the latest release, unpack it and start `ottili-files-app`
-(`ottili-files-app.exe` on Windows). The first start walks you through sign-in (in your browser), the folder
-to sync and, optionally, folders to back up.
+Download the build for your system from the latest release:
+
+- **Linux:** `ottili-files_<ver>_amd64.deb` (Debian/Ubuntu; `sudo apt install ./…deb`) or the
+  `ottili-files-linux-….tar.gz` tarball (`sudo tar -xzf … -C /`), then start `ottili-files-app`.
+- **Windows:** `OttiliFiles-Setup-<ver>-x64.exe` (per-user, no admin rights needed) or the portable zip.
+- **macOS:** `OttiliFiles-<ver>-macos-arm64.dmg`, drag to Applications.
+
+The first start walks you through sign-in (in your browser), the folder to sync and, optionally,
+folders to back up.
 
 ```
 ottili-files-app --staging     use the staging server (files.staging.ottili.one), with its own folder and sign-in
 ottili-files-app --background  start without opening the status window
 ottili-files-app --lang de     force a language
+ottili-files-app --version     print the version
 ```
 
 `ottili-files` is the same engine as a command line tool (`login`, `status`, `sync`, `run`, `backup …`).
@@ -76,6 +83,8 @@ If an older dependency does not support your Rust version, use `CARGO_RESOLVER_I
 Layout: `crates/core` (sync engine, API client, no UI), `crates/cli` (command line), `crates/gui` (Slint interface,
 tray, file manager integration). `cargo run -p ottili-files-gui --features headless --bin ottili-files-screenshots -- <dir> [lang]`
 draws every screen into PNG files.
+
+Releasing (artifacts, checklist, dry runs): see [RELEASE.md](RELEASE.md).
 
 ## Troubleshooting
 
