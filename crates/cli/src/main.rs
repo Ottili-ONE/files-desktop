@@ -87,8 +87,18 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
             }
             println!("{}: {}", lang.t("sync_folder"), svc.sync_root().display());
             if let Some(t) = svc.store.kv_get("last_sync").and_then(|v| v.parse().ok()) { println!("{}", lang.tf("status_last_sync", &[("time", &fmt::ago(&lang, t, now_secs()))])); } else { println!("{}", lang.t("status_never")); }
-            if let Ok(ov) = svc.api.overview(None) { if let Some(q) = ov.quota { println!("{}", lang.tf("quota_used", &[("used", &fmt::bytes(q.used_bytes)), ("total", &fmt::bytes(q.soft_limit_bytes))])); } }
-            for b in &svc.settings.backups { println!("  {} {}", if b.enabled { "•" } else { "◦" }, b.path.display()); }
+            if let Ok(ov) = svc.api.overview(None) { if let Some(q) = ov.quota {
+                // Same rule as the window: the hard limit wins when both are set; no limit, no line.
+                let limit = if q.hard_limit_bytes > 0 { q.hard_limit_bytes } else { q.soft_limit_bytes };
+                if limit > 0 { println!("{}", lang.tf("quota_used", &[("used", &fmt::bytes(q.used_bytes)), ("total", &fmt::bytes(limit))])); }
+            } }
+            for b in &svc.settings.backups {
+                let last = svc.store.kv_get(&format!("backup_last:backup:{}", b.id))
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .map(|at| format!("  · {}", lang.tf("backup_last", &[("time", &fmt::ago(&lang, at, now_secs()))])))
+                    .unwrap_or_default();
+                println!("  {} {}{}", if b.enabled { "•" } else { "◦" }, b.path.display(), last);
+            }
             println!("\n{}", lang.t("activity_title"));
             for a in svc.store.recent(8).unwrap_or_default() { println!("  {}  {}  {}", fmt::ago(&lang, a.at, now_secs()), a.kind, a.path); }
             Ok(())
