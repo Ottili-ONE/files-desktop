@@ -82,6 +82,7 @@ export component OnboardingWindow inherits Window {
     in property <int> signin: 0;            // 0 not started, 1 waiting, 2 failed
     in property <string> signin_error;
     in property <string> signin_url;        // pairing address, shown when the browser stayed shut
+    in property <bool> signin_browser: true; // false when the system refused to open a browser
     in-out property <string> folder;
     in property <string> folder_error;
     in property <[SuggestRow]> suggestions;
@@ -123,11 +124,12 @@ export component OnboardingWindow inherits Window {
         if root.step == 1: VerticalLayout {
             spacing: 14px; vertical-stretch: 1; alignment: start;
             Heading { text: Tr.t("signin_title"); }
-            Muted { text: root.signin == 0 ? Tr.t("signin_button") : Tr.t("signin_body"); }
+            // When the system refused to open a browser, the window says so instead of pointing at a browser.
+            Muted { text: root.signin == 0 ? Tr.t("signin_button") : (root.signin_browser ? Tr.t("signin_body") : Tr.t("signin_no_browser")); }
             if root.signin == 1: HorizontalLayout {
                 spacing: 12px; alignment: start;
                 ProgressIndicator { indeterminate: true; width: 160px; }
-                Muted { text: Tr.t("signin_waiting"); vertical-alignment: center; }
+                Muted { text: root.signin_browser ? Tr.t("signin_waiting") : Tr.t("signin_waiting_any_browser"); vertical-alignment: center; }
             }
             // The pairing address: when no browser opened on its own, it can still be typed
             // into any browser. Read-only so it can be selected and copied but not mistyped.

@@ -58,6 +58,8 @@ The CI runs this on Windows, macOS and Linux, so what you see is what ships.
   "a file was changed in two places" and "some files could not be synced". The panel shows when the server is
   not reachable, even while nothing is syncing.
 - A support log (`client.log`) in the data folder, written from the first line on, including panics.
+- A settings file that cannot be read never fails silently: the app says so, starts from its usual defaults, and
+  keeps a recovery copy (`settings.toml.bak`) next to the broken file.
 - File manager: a sidebar entry with the Ottili Files picture on Windows (like OneDrive) and Linux
   (Nautilus, Nemo, Thunar, Dolphin). macOS has no supported way to add a sidebar favourite from a program.
 

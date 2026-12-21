@@ -48,7 +48,7 @@ enum Msg {
     SignedOut,
 }
 
-struct Login { cancel: Arc<AtomicBool>, url: Arc<Mutex<String>> }
+struct Login { cancel: Arc<AtomicBool>, url: Arc<Mutex<String>>, browser_failed: Arc<AtomicBool> }
 
 struct App {
     env: Env,
@@ -118,6 +118,11 @@ pub fn run(opts: Options) -> i32 {
         ticks: Cell::new(0),
     });
     app.load_activity();
+
+    // A settings file that could not be read means the run started from the defaults: say so once,
+    // instead of letting every choice look reset without explanation. The broken file itself is
+    // kept beside it as a .toml.bak copy, so nothing is lost.
+    if !opts.background && ottili_files_core::config::settings_file_was_broken() { app.warn(&app.l().t("settings_broken")); }
 
     if !settings.onboarded { app.show_onboarding(false); } else if !app.background { app.show_panel(); }
     if settings.onboarded { app.link_shell(&settings.effective_sync_root(app.env)); }
@@ -232,6 +237,8 @@ impl App {
         if let (Some(w), Some(l)) = (self.onboarding.borrow().as_ref(), self.login.borrow().as_ref()) {
             let url = l.url.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if !url.is_empty() && &*w.get_signin_url() != url.as_str() { w.set_signin_url(url.into()); }
+            // The system said no to the browser: say so, instead of letting "waiting in the browser" stand alone.
+            if l.browser_failed.load(Ordering::SeqCst) && w.get_signin_browser() { w.set_signin_browser(false); }
         }
 
         while let Ok(c) = self.tray_rx.try_recv() { self.on_tray(c); }
@@ -280,7 +287,7 @@ impl App {
         match c {
             Cmd::Open => self.show_panel(),
             Cmd::OpenFolder => self.open_folder(),
-            Cmd::OpenWeb => sys::open_url(&self.env.base_url()),
+            Cmd::OpenWeb => { sys::open_url(&self.env.base_url()); }
             Cmd::TogglePause => self.toggle_pause(),
             Cmd::SyncNow => self.send(Command::SyncNow),
             Cmd::SignIn => self.sign_in(),
@@ -364,12 +371,14 @@ impl App {
         if let Some(old) = self.login.borrow_mut().take() { old.cancel.store(true, Ordering::SeqCst); }
         let cancel = Arc::new(AtomicBool::new(false));
         let url = Arc::new(Mutex::new(String::new()));
-        *self.login.borrow_mut() = Some(Login { cancel: cancel.clone(), url: url.clone() });
-        if let Some(w) = self.onboarding.borrow().as_ref() { w.set_signin(1); w.set_signin_error("".into()); }
+        let browser_failed = Arc::new(AtomicBool::new(false));
+        *self.login.borrow_mut() = Some(Login { cancel: cancel.clone(), url: url.clone(), browser_failed: browser_failed.clone() });
+        if let Some(w) = self.onboarding.borrow().as_ref() { w.set_signin(1); w.set_signin_error("".into()); w.set_signin_browser(true); }
         let (env, paths, lang, tx) = (self.env, self.paths.clone(), self.l(), self.msg_tx.clone());
         let device = self.settings().device_name;
         std::thread::spawn(move || {
-            let open = |u: &str| { *url.lock().unwrap() = u.to_string(); sys::open_url(u); };
+            let failed = browser_failed.clone();
+            let open = move |u: &str| { *url.lock().unwrap() = u.to_string(); if !sys::open_url(u) { failed.store(true, Ordering::SeqCst); } };
             let res = service::login(env, &paths, &device, &lang, Duration::from_secs(600), &|| cancel.load(Ordering::SeqCst), &open);
             let _ = tx.send(Msg::Login(res.map(|_| ())));
         });
@@ -564,7 +573,7 @@ impl App {
         w.set_mark(self.mark.clone());
         let app = self.clone();
         w.on_open_folder({ let app = app.clone(); move || app.open_folder() });
-        w.on_open_web({ let app = app.clone(); move || sys::open_url(&app.env.base_url()) });
+        w.on_open_web({ let app = app.clone(); move || { sys::open_url(&app.env.base_url()); } });
         w.on_sync_now({ let app = app.clone(); move || app.send(Command::SyncNow) });
         w.on_toggle_pause({ let app = app.clone(); move || app.toggle_pause() });
         w.on_open_settings({ let app = app.clone(); move || app.show_settings() });

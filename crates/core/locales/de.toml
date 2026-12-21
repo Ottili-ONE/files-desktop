@@ -16,6 +16,9 @@ signin_failed = "Das Anmelden hat nicht geklappt. Bitte versuche es noch einmal.
 signin_denied = "Dieser Computer wurde nicht zugelassen. Du kannst es jederzeit erneut versuchen."
 signin_timeout = "Das hat zu lange gedauert. Bitte versuche es noch einmal."
 signin_button = "Im Browser anmelden"
+signin_no_browser = "Der Browser hat sich auf diesem Computer nicht geöffnet. Melde dich mit der Adresse unten in einem beliebigen Browser an:"
+signin_waiting_any_browser = "Warte auf dich…"
+settings_broken = "Deine Einstellungsdatei konnte nicht gelesen werden, die App startet mit ihren üblichen Standardeinstellungen. Eine Kopie der defekten Datei wurde als „settings.toml.bak“ daneben gespeichert, damit sich deine Auswahl von Hand wiederherstellen lässt."
 
 folder_title = "Wo sollen deine Dateien liegen?"
 folder_body = "Ottili Files legt hier einen Ordner an. Alles, was du hineinlegst, bleibt abgeglichen."

@@ -61,6 +61,9 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
     log::info!("ottili-files {} ({} profile)", env!("CARGO_PKG_VERSION"), env.profile());
     let mut settings = Settings::load(&paths.settings_file());
     let lang = Lang::from_setting(lang_arg.as_deref().or(settings.language.as_deref()).unwrap_or(""));
+    // The settings file could not be read: the run uses the defaults, and a copy of the broken
+    // file was kept beside it. Say so, so a reset choice is never a mystery.
+    if ottili_files_core::config::settings_file_was_broken() { eprintln!("{}", lang.t("settings_broken")); }
     let fail = |e: Error| { eprintln!("{}", lang.tf("cli_error", &[("message", &e.describe(&lang))])); };
     let cmd: Vec<&str> = args.iter().map(String::as_str).collect();
     match cmd.as_slice() {
