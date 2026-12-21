@@ -133,6 +133,7 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
                     Update::Status(Status::SignedOut) => { println!("{}", lang.t("cli_not_signed_in")); handle.send(Command::Quit); break; }
                     Update::Status(Status::Attention { detail }) => println!("{} {detail}", lang.t("status_attention")),
                     Update::Item { kind, path, ok, .. } => println!("  {} {kind} {path}", if ok { "✓" } else { "✗" }),
+                    Update::BackupDone { pair, .. } => println!("  ✓ {}", lang.tf("notify_backup_done", &[("name", &backup_folder_name(&settings, &pair))])),
                     _ => {}
                 }
             }
@@ -190,6 +191,17 @@ fn open(env: Env, lang: &Lang) -> Result<Service, ()> {
 fn absolute(p: &str) -> PathBuf {
     let path = PathBuf::from(p);
     if path.is_absolute() { path } else { std::env::current_dir().map(|d| d.join(&path)).unwrap_or(path) }
+}
+
+/// The name a backup folder goes by, the same way the sync engine labels it.
+fn backup_folder_name(settings: &Settings, pair: &str) -> String {
+    let id = pair.strip_prefix("backup:").unwrap_or(pair);
+    let enabled: Vec<_> = settings.backups.iter().filter(|b| b.enabled).cloned().collect();
+    let names = backup::display_names(&enabled);
+    if let Some(i) = enabled.iter().position(|b| b.id == id) { return names[i].clone(); }
+    settings.backups.iter().find(|b| b.id == id)
+        .and_then(|b| b.path.file_name().map(|n| n.to_string_lossy().to_string()))
+        .unwrap_or_else(|| id.to_string())
 }
 
 fn describe(lang: &Lang, e: &Error) -> String {
