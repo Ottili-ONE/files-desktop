@@ -1,0 +1,12 @@
+[package]
+name = "ottili-files-sim"
+description = "Several computers, a server, people who do not wait for each other, and everything that can go wrong. One number replays one run."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+ottili-files-sync = { path = "../sync" }

@@ -1,0 +1,36 @@
+//! `simulate [first] [count] [threads]` runs many worlds, `simulate --replay <seed>` shows one.
+
+use ottili_files_sim::world::{run, Plan};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::Instant;
+
+fn one(seed: u64, plan: Plan) -> Result<(), String> {
+    catch_unwind(AssertUnwindSafe(|| run(seed, plan))).unwrap_or_else(|_| Err(format!("seed {seed}: it panicked")))
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--replay") {
+        let seed = args.get(1).and_then(|arg| arg.parse().ok()).expect("--replay <seed>");
+        let plan = Plan { talk: true, ..Plan::of(seed) };
+        println!("{plan:?}");
+        match one(seed, plan) { Ok(()) => println!("all well"), Err(why) => { println!("{why}"); std::process::exit(1); } }
+        return;
+    }
+    let number = |at: usize, or: u64| args.get(at).and_then(|arg| arg.parse().ok()).unwrap_or(or);
+    let (first, count, threads) = (number(0, 0), number(1, 10_000), number(2, 2));
+    std::panic::set_hook(Box::new(|_| {}));
+    let (next, failed, began) = (AtomicU64::new(first), Mutex::new(Vec::new()), Instant::now());
+    std::thread::scope(|scope| for _ in 0..threads { scope.spawn(|| loop {
+        let seed = next.fetch_add(1, Ordering::Relaxed);
+        if seed >= first + count || failed.lock().expect("no panic in here").len() >= 20 { break; }
+        if let Err(why) = one(seed, Plan::of(seed)) { failed.lock().expect("no panic in here").push((Plan::of(seed).steps, why)); }
+    }); });
+    let mut failed = failed.into_inner().expect("no panic in here");
+    failed.sort();
+    for (steps, why) in failed.iter().take(3) { println!("({steps} steps) {why}\n"); }
+    println!("{} runs from {first} in {:.1} s, {} failed: {:?}", (next.into_inner().min(first + count)) - first, began.elapsed().as_secs_f32(), failed.len(), failed.iter().map(|(_, why)| why.split(':').next().unwrap_or("").trim_start_matches("seed ").to_string()).collect::<Vec<_>>());
+    if !failed.is_empty() { std::process::exit(1); }
+}
