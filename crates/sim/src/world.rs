@@ -45,7 +45,7 @@ impl Plan {
         let mut chance = Chance::new(seed ^ 0xABCD);
         let mode = match chance.below(10) { 0 => Mode::Alone, 1 => Mode::Turns, _ => Mode::Wild };
         let wild = mode == Mode::Wild;
-        let large = chance.percent(2);
+        let large = chance.percent(2) && mode != Mode::Turns;
         Plan {
             mode, computers: if mode == Mode::Alone { 1 } else { 1 + chance.below(if large { 5 } else { 3 }) }, steps: if large { 2000 } else { 40 + chance.below(400) },
             skip: wild && chance.percent(25), lock: wild && chance.percent(25), brake: wild && chance.percent(25), trouble: chance.percent(30), talk: false,
@@ -53,32 +53,41 @@ impl Plan {
     }
 }
 
-struct Flying { job: Job, walk: Option<Walk>, outcome: Option<Outcome>, sent: Option<Content> }
+pub(crate) struct Flying { pub(crate) job: Job, walk: Option<Walk>, outcome: Option<Outcome>, sent: Option<Content> }
 
-struct Computer { name: String, engine: Option<Engine>, stored: State, disk: Disk, flying: Vec<Flying>, online: bool, config: Config, view: u64 }
+pub(crate) struct Computer { name: String, pub(crate) engine: Option<Engine>, pub(crate) stored: State, pub(crate) disk: Disk, pub(crate) flying: Vec<Flying>, pub(crate) online: bool, pub(crate) config: Config, view: u64 }
 
-struct World { chance: Chance, server: Server, computers: Vec<Computer>, now: u64, next_content: u64, owed: BTreeSet<[u8; 32]>, plan: Plan, reuse: bool }
+pub(crate) struct World { chance: Chance, pub(crate) server: Server, pub(crate) computers: Vec<Computer>, pub(crate) now: u64, next_content: u64, owed: BTreeSet<[u8; 32]>, plan: Plan, reuse: bool }
 
 const NAMES: [&str; 14] = ["a", "A", "b", "c", "d.txt", "D.txt", "e.txt", "caf\u{e9}", "cafe\u{301}", "notes.md", "x", "y", "f.txt", "dir"];
 
-fn digest(n: u64) -> [u8; 32] { let mut all = [0; 32]; all[..8].copy_from_slice(&n.to_le_bytes()); all }
+pub(crate) fn digest(n: u64) -> [u8; 32] { let mut all = [0; 32]; all[..8].copy_from_slice(&n.to_le_bytes()); all }
 
 /// Do one run. `Err` says what is wrong.
-pub fn run(seed: u64, plan: Plan) -> Result<(), String> {
-    let mut chance = Chance::new(seed);
-    let computers = (0..plan.computers).map(|n| {
-        let folds = chance.percent(30);
-        let notices = chance.percent(60);
-        let config = Config {
-            key: format!("pc{n}").into(), device: format!("PC{n}").into(), conflict_word: "conflict copy".into(), naming: Naming::Unix, folds, notices, quiet: 60,
-            uploads: 1 + chance.below(3), downloads: 1 + chance.below(3), brake_files: if plan.brake { 2 } else { 1_000_000 }, brake_share: if plan.brake { 10 } else { 100 }, first_retry: 20, last_retry: 400,
-        };
+pub fn run(seed: u64, plan: Plan) -> Result<(), String> { World::new(seed, plan).live().map_err(|why| format!("seed {seed}: {why}")) }
+
+impl World {
+    pub(crate) fn new(seed: u64, plan: Plan) -> World {
+        let mut chance = Chance::new(seed);
+        let computers = (0..plan.computers).map(|n| {
+            let folds = chance.percent(30);
+            let notices = chance.percent(60);
+            let config = Config {
+                key: format!("pc{n}").into(), device: format!("PC{n}").into(), conflict_word: "conflict copy".into(), naming: Naming::Unix, folds, notices, quiet: 60,
+                uploads: 1 + chance.below(3), downloads: 1 + chance.below(3), brake_files: if plan.brake { 2 } else { 1_000_000 }, brake_share: if plan.brake { 10 } else { 100 }, first_retry: 20, last_retry: 400,
+            };
+            Computer::new(config)
+        }).collect();
+        let reuse = chance.percent(50);
+        World { chance, server: Server::new(), computers, now: 1000, next_content: 0, owed: BTreeSet::new(), plan, reuse }
+    }
+}
+
+impl Computer {
+    pub(crate) fn new(config: Config) -> Computer {
         let stored = State::new(Disk::root());
-        Computer { name: format!("PC{n}"), engine: Some(Engine::new(config.clone(), stored.clone())), stored, disk: Disk::new(folds), flying: vec![], online: true, config, view: 0 }
-    }).collect();
-    let reuse = chance.percent(50);
-    let mut world = World { chance, server: Server::new(), computers, now: 1000, next_content: 0, owed: BTreeSet::new(), plan, reuse };
-    world.live().map_err(|why| format!("seed {seed}: {why}"))
+        Computer { name: config.device.to_string(), engine: Some(Engine::new(config.clone(), stored.clone())), stored, disk: Disk::new(config.folds), flying: vec![], online: true, config, view: 0 }
+    }
 }
 
 impl World {
@@ -114,7 +123,7 @@ impl World {
     // ------------------------------------------------------------------------------------------------ the engines
 
     /// A small piece of work of one computer, in no particular order.
-    fn work(&mut self, at: usize) -> Result<(), String> {
+    pub(crate) fn work(&mut self, at: usize) -> Result<(), String> {
         self.now += self.chance.below(12) as u64;
         let now = self.now;
         self.computers[at].disk.now = now;
@@ -126,7 +135,7 @@ impl World {
         Ok(())
     }
 
-    fn tell(&mut self, at: usize) {
+    pub(crate) fn tell(&mut self, at: usize) {
         let lose = self.chance.percent(3);
         let computer = &mut self.computers[at];
         let Some(engine) = &mut computer.engine else { return };
@@ -135,13 +144,13 @@ impl World {
         engine.handle(if lose { Event::NoticesLost } else { Event::Noticed(all) }, self.now);
     }
 
-    fn pull(&mut self, at: usize) {
+    pub(crate) fn pull(&mut self, at: usize) {
         let now = self.now;
         let computer = &mut self.computers[at];
         let Some(engine) = &mut computer.engine else { computer.engine = Some(Engine::new(computer.config.clone(), computer.stored.clone())); return };
         // Without news from the disk, the caller asks for a pass every now and then.
         if !computer.config.notices && engine.is_idle() && !computer.disk.notices.is_empty() { computer.disk.notices.clear(); engine.handle(Event::NoticesLost, now); }
-        if engine.status().asked.is_some() {
+        if self.plan.brake && engine.status().asked.is_some() {
             // Somebody looks at the question, sooner or later.
             if self.chance.percent(10) { let answer = if self.chance.percent(50) { Answer::GoOn } else { Answer::PutBack }; if self.plan.talk { println!("{now:>7} {} is told {answer:?}", computer.name); } engine.handle(Event::Answered(answer), now); return; }
         }
@@ -152,7 +161,7 @@ impl World {
     }
 
     /// Something that is on its way gets a step further.
-    fn advance(&mut self, at: usize, one: usize) -> Result<(), String> {
+    pub(crate) fn advance(&mut self, at: usize, one: usize) -> Result<(), String> {
         let wild = self.plan.mode == Mode::Wild;
         let (lost, late, small) = (wild && self.chance.percent(4), wild && self.chance.percent(4), 1 + self.chance.below(8));
         let now = self.now;
@@ -212,7 +221,7 @@ impl World {
         Ok(())
     }
 
-    fn crash(&mut self, at: usize) {
+    pub(crate) fn crash(&mut self, at: usize) {
         let computer = &mut self.computers[at];
         computer.engine = None;
         computer.flying.clear();
@@ -222,7 +231,7 @@ impl World {
     }
 
     /// Everybody is online and nobody touches anything until all is done.
-    fn rest(&mut self) -> Result<(), String> {
+    pub(crate) fn rest(&mut self) -> Result<(), String> {
         for computer in &mut self.computers { computer.online = true; }
         let wild = std::mem::replace(&mut self.plan.mode, Mode::Turns);
         let mut quiet = 0;
@@ -356,7 +365,7 @@ impl World {
 
     // --------------------------------------------------------------------------------------------------- the end
 
-    fn pictures(&self) -> String {
+    pub(crate) fn pictures(&self) -> String {
         let show = |all: &BTreeMap<String, Option<Content>>| all.iter().map(|(path, content)| format!("\n    {path}{}", content.map_or(String::new(), |c| format!(" = {}", c.digest[0])))).collect::<String>();
         let mut text = format!("\n  server:{}", show(&self.server.picture(&BTreeSet::new())));
         for computer in &self.computers { text += &format!("\n  {}:{}", computer.name, show(&computer.disk.picture())); }

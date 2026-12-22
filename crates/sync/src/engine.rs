@@ -611,7 +611,11 @@ impl Engine {
     }
 
     fn relist(&mut self, id: LocalId) {
-        self.to_list.insert(match self.state.local.get(id).map(|node| &node.at) { Some(Whereabouts::In(dir, _)) => *dir, _ => self.state.local.root() });
+        match self.state.local.get(id).map(|node| &node.at) {
+            Some(Whereabouts::In(dir, _)) => { self.to_list.insert(*dir); }
+            Some(Whereabouts::Limbo) => self.aside_listed = false,
+            _ => { self.to_list.insert(self.state.local.root()); }
+        }
     }
 
     fn done(&mut self, job: Running, outcome: Outcome, now: Time) {
@@ -681,6 +685,8 @@ impl Engine {
             }
             (Command::PutAside { id, .. }, Outcome::Done) => {
                 if let Some(node) = self.state.local.get(id).cloned() { self.put(Record::LocalSet(id, LocalNode { at: Whereabouts::Limbo, ..node })); }
+                // It may have been written to on the way.
+                self.aside_listed = false;
             }
             (Command::Remove { id, .. }, Outcome::Done) => self.put(Record::LocalRemove(id)),
             (Command::Move { id, dir, .. }, Outcome::Failed(failure)) => { self.relist(id); self.to_list.insert(dir); self.hold_if(&job.nodes, failure, now); }
