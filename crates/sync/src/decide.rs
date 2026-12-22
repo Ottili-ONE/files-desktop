@@ -315,7 +315,11 @@ impl Look<'_> {
         if self.local.get(known.local).is_some_and(|node| node.at == Whereabouts::Missing) { return Step::Wait; }
         // Does the other one stay where it is? Then this one has to look for another name.
         let stays = self.will_be(other).is_some_and(|next| next.parent == target.parent && name::key(&next.name) == name::key(&target.name));
-        if stays { self.rename_copy(local, *dir, disk_name) } else { Step::WaitFor(Node::There(other.clone()), Why::NameThere) }
+        if stays {
+            // If it was renamed there, a new name here would not change where it wants to go.
+            if name::key(&self.naming.from_disk(disk_name)) != name::key(&target.name) { return go(self.copy_name(*dir, disk_name)); }
+            self.rename_copy(local, *dir, disk_name)
+        } else { Step::WaitFor(Node::There(other.clone()), Why::NameThere) }
     }
 
     /// A name for the moment in which two things change places on the server.
@@ -366,7 +370,7 @@ impl Look<'_> {
             let Some(known) = self.agreed.get(other) else { return self.meet(id, node, *dir, disk_name, parent, other) };
             return match self.local.get(known.local).map(|node| &node.at) {
                 // On this disk `a` and `A` are two files, on the server they would be one.
-                Some(Whereabouts::In(at, _)) if at == dir => self.rename_copy(id, *dir, disk_name),
+                Some(Whereabouts::In(at, as_)) if at == dir && name::key(&self.naming.from_disk(as_)) == name::key(&name) => self.rename_copy(id, *dir, disk_name),
                 Some(Whereabouts::Missing) => Step::Wait,
                 _ => Step::WaitFor(Node::There(other.clone()), Why::NameThere),
             };

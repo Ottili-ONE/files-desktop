@@ -121,7 +121,9 @@ pub enum Command {
     Remove { id: LocalId, kind: Kind, spot: Spot, print: Print },
     /// Get a content and keep it beside the tree. `like` is a file here that may already have parts of it.
     Fetch { id: RemoteId, version: u64, content: Content, like: Option<Spot> },
-    /// Put a fetched content in its place, instead of `over` if that is still what it was.
+    /// Put a fetched content in its place, instead of `over` if that is still what it was. The new file must not carry
+    /// the present as its time of modification: clocks of disks are coarse, and whatever a person writes into it in the
+    /// same moment has to show.
     Put { stage: u64, dir: LocalId, spot: Spot, name: Name, over: Option<(LocalId, Print)> },
     Discard { stage: u64 },
     ReadLog { after: u64, wait: bool },
@@ -250,6 +252,8 @@ pub struct Engine {
     staged: VecDeque<(RemoteId, u64, Content, u64)>,
     discard: Vec<u64>,
     to_list: BTreeSet<LocalId>,
+    /// Could not be read, because they were not where they had been. They are read as soon as they are found again.
+    unread: BTreeSet<LocalId>,
     pass: Option<Pass>,
     aside_listed: bool,
     seen_disk: bool,
@@ -273,7 +277,7 @@ impl Engine {
         let missing = state.local.missing().map(|id| (*id, 0)).collect();
         Engine {
             config, state, unsaved: vec![], next_token: 1, running: BTreeMap::new(), ready: None, settling: BTreeMap::new(), ask_first, meanwhile: vec![], holds: BTreeMap::new(), turns: BTreeMap::new(),
-            staged: VecDeque::new(), discard: vec![], to_list: BTreeSet::new(), pass: None, aside_listed: false, seen_disk: false, missing_since: missing, lost_notices: true,
+            staged: VecDeque::new(), discard: vec![], to_list: BTreeSet::new(), unread: BTreeSet::new(), pass: None, aside_listed: false, seen_disk: false, missing_since: missing, lost_notices: true,
             server_quiet_until: 0, server_turns: 0, disk_quiet_until: None, stale: true, planned_at: 0, lanes: BTreeMap::new(), problems: vec![],
         }
     }
@@ -395,6 +399,7 @@ impl Engine {
             if let Some(spot) = self.state.local.spot(dir).filter(|_| self.state.local.is_folder(dir)) {
                 return Some((Command::List { dir, spot }, vec![], Some(Lane::Disk)));
             }
+            if self.state.local.get(dir).is_some() { self.unread.insert(dir); }
             self.end_pass(now);
         }
     }
@@ -632,6 +637,7 @@ impl Engine {
                     if dir == self.state.local.root() { self.seen_disk = false; self.lost_notices = true; self.pass = None; }
                 } else {
                     if let Some(pass) = &mut self.pass { pass.disturbed = true; }
+                    self.unread.insert(dir);
                     self.relist(dir);
                     self.end_pass(now);
                 }
@@ -809,7 +815,7 @@ impl Engine {
             }
             let known = known.filter(|node| node.kind == one.kind);
             if one.kind == Kind::Folder {
-                if known.is_none() { self.to_list.insert(one.id); }
+                if known.as_ref().is_none_or(|node| node.at != at) || self.unread.remove(&one.id) { self.to_list.insert(one.id); }
                 if let Some(pass) = &mut self.pass { pass.left.insert(one.id); }
             }
             let print = if one.kind == Kind::Folder { Print::default() } else { one.print };

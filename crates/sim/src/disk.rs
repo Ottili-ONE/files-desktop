@@ -143,6 +143,7 @@ impl Disk {
         }
         let Some(content) = self.stages.remove(&stage) else { return Outcome::Failed(Failure::Gone) };
         let ino = self.make(at, name.clone(), Kind::File, Some(content), false);
+        self.nodes.get_mut(&ino).expect("just made").modified = self.now.saturating_sub(5 * TICK);
         Outcome::Placed { id: self.id(ino), print: self.print(ino) }
     }
 
