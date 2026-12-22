@@ -275,14 +275,16 @@ impl Look<'_> {
         if target.parent != there.parent || target.name != there.name {
             return self.move_there(id, here, agreed.local, target);
         }
-        // From here on the server has it in the right place.
-        let Some(dir) = self.agreed.get(&there.parent).map(|parent| parent.local) else { return Step::WaitFor(Node::There(there.parent.clone()), Why::Exists) };
-        let disk_name = self.on_disk(&there.name);
-        if here.at != Whereabouts::In(dir, disk_name.clone()) { return self.move_here(agreed.local, &there.parent, dir, disk_name); }
-        if there.parent != agreed.parent || there.name != agreed.name {
-            return Step::Fix(vec![Fix::Agree(id.clone(), Agreed { parent: there.parent.clone(), name: there.name.clone(), ..agreed.clone() })]);
-        }
+        // From here on the server has it in the right place. What this computer should not have needs none here.
         let skipped = self.is_skipped(id);
+        if !skipped {
+            let Some(dir) = self.agreed.get(&there.parent).map(|parent| parent.local) else { return Step::WaitFor(Node::There(there.parent.clone()), Why::Exists) };
+            let disk_name = self.on_disk(&there.name);
+            if here.at != Whereabouts::In(dir, disk_name.clone()) { return self.move_here(agreed.local, &there.parent, dir, disk_name); }
+            if there.parent != agreed.parent || there.name != agreed.name {
+                return Step::Fix(vec![Fix::Agree(id.clone(), Agreed { parent: there.parent.clone(), name: there.name.clone(), ..agreed.clone() })]);
+            }
+        }
         if here.kind == Kind::Folder {
             return if skipped && !self.local.has_children(agreed.local) { Step::Do(Action::RemoveHere { id: agreed.local }) } else { Step::Rest };
         }
@@ -298,7 +300,9 @@ impl Look<'_> {
             return if there.writable { Step::Do(Action::UploadVersion { from: agreed.local, id: id.clone(), base: there.version }) } else { Step::Stuck(Problem::ReadOnly) };
         }
         if agreed.content == Some(content) {
-            return Step::Do(Action::Download { id: id.clone(), dir, name: disk_name, over: Some(agreed.local) });
+            if skipped { return Step::Do(Action::RemoveHere { id: agreed.local }); }
+            let Whereabouts::In(dir, name) = here.at.clone() else { return Step::Wait };
+            return Step::Do(Action::Download { id: id.clone(), dir, name, over: Some(agreed.local) });
         }
         if let Some((version, _)) = self.arriving.get(id).filter(|(_, arrived)| *arrived == content) {
             return Step::Fix(vec![Fix::Agree(id.clone(), Agreed { version: *version, content: Some(content), ..agreed.clone() })]);
@@ -367,7 +371,10 @@ impl Look<'_> {
         let name = self.naming.from_disk(disk_name);
         if !name::is_valid(&name) { return Step::Stuck(Problem::Name); }
         if let Some(other) = self.remote.named(parent, &name) {
-            let Some(known) = self.agreed.get(other) else { return self.meet(id, node, *dir, disk_name, parent, other) };
+            let Some(known) = self.agreed.get(other) else {
+                // This computer should not have the other one, so the two must not become one.
+                return if self.is_skipped(other) { self.rename_copy(id, *dir, disk_name) } else { self.meet(id, node, *dir, disk_name, parent, other) };
+            };
             return match self.local.get(known.local).map(|node| &node.at) {
                 // On this disk `a` and `A` are two files, on the server they would be one.
                 Some(Whereabouts::In(at, as_)) if at == dir && name::key(&self.naming.from_disk(as_)) == name::key(&name) => self.rename_copy(id, *dir, disk_name),

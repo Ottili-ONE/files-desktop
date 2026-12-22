@@ -10,7 +10,7 @@ use crate::chance::Chance;
 use crate::disk::Disk;
 use crate::server::{Server, Walk, SPACE};
 use ottili_files_sync::name::{Name, Naming};
-use ottili_files_sync::{Command, Config, Content, Engine, Event, Failure, Job, Kind, LocalId, Outcome, RemoteId, State};
+use ottili_files_sync::{Answer, Command, Config, Content, Engine, Event, Failure, Job, Kind, LocalId, Outcome, RemoteId, State};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -24,20 +24,38 @@ pub enum Mode {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Plan { pub mode: Mode, pub computers: usize, pub steps: usize, pub talk: bool }
+pub struct Plan {
+    pub mode: Mode,
+    pub computers: usize,
+    pub steps: usize,
+    /// Folders that some computers should not have.
+    pub skip: bool,
+    /// Folders where people may only look, and files that are not given out for a while.
+    pub lock: bool,
+    /// The emergency brake is set to a handful of files.
+    pub brake: bool,
+    /// Files that are in use, and full disks.
+    pub trouble: bool,
+    pub talk: bool,
+}
 
 impl Plan {
     /// Different runs need different worlds. The number decides.
     pub fn of(seed: u64) -> Plan {
         let mut chance = Chance::new(seed ^ 0xABCD);
         let mode = match chance.below(10) { 0 => Mode::Alone, 1 => Mode::Turns, _ => Mode::Wild };
-        Plan { mode, computers: if mode == Mode::Alone { 1 } else { 1 + chance.below(3) }, steps: 40 + chance.below(400), talk: false }
+        let wild = mode == Mode::Wild;
+        let large = chance.percent(2);
+        Plan {
+            mode, computers: if mode == Mode::Alone { 1 } else { 1 + chance.below(if large { 5 } else { 3 }) }, steps: if large { 2000 } else { 40 + chance.below(400) },
+            skip: wild && chance.percent(25), lock: wild && chance.percent(25), brake: wild && chance.percent(25), trouble: chance.percent(30), talk: false,
+        }
     }
 }
 
 struct Flying { job: Job, walk: Option<Walk>, outcome: Option<Outcome>, sent: Option<Content> }
 
-struct Computer { name: String, engine: Option<Engine>, stored: State, disk: Disk, flying: Vec<Flying>, online: bool, config: Config }
+struct Computer { name: String, engine: Option<Engine>, stored: State, disk: Disk, flying: Vec<Flying>, online: bool, config: Config, view: u64 }
 
 struct World { chance: Chance, server: Server, computers: Vec<Computer>, now: u64, next_content: u64, owed: BTreeSet<[u8; 32]>, plan: Plan, reuse: bool }
 
@@ -53,10 +71,10 @@ pub fn run(seed: u64, plan: Plan) -> Result<(), String> {
         let notices = chance.percent(60);
         let config = Config {
             key: format!("pc{n}").into(), device: format!("PC{n}").into(), conflict_word: "conflict copy".into(), naming: Naming::Unix, folds, notices, quiet: 60,
-            uploads: 1 + chance.below(3), downloads: 1 + chance.below(3), brake_files: 1_000_000, brake_share: 100, first_retry: 20, last_retry: 400,
+            uploads: 1 + chance.below(3), downloads: 1 + chance.below(3), brake_files: if plan.brake { 2 } else { 1_000_000 }, brake_share: if plan.brake { 10 } else { 100 }, first_retry: 20, last_retry: 400,
         };
         let stored = State::new(Disk::root());
-        Computer { name: format!("PC{n}"), engine: Some(Engine::new(config.clone(), stored.clone())), stored, disk: Disk::new(folds), flying: vec![], online: true, config }
+        Computer { name: format!("PC{n}"), engine: Some(Engine::new(config.clone(), stored.clone())), stored, disk: Disk::new(folds), flying: vec![], online: true, config, view: 0 }
     }).collect();
     let reuse = chance.percent(50);
     let mut world = World { chance, server: Server::new(), computers, now: 1000, next_content: 0, owed: BTreeSet::new(), plan, reuse };
@@ -79,12 +97,16 @@ impl World {
                     0..12 => self.person(at),
                     12..18 => self.web(),
                     18..20 => self.crash(at),
+                    22..24 if self.plan.skip => self.choose_folders(at),
+                    24..26 if self.plan.lock => self.rights(),
                     20..22 => { let online = &mut self.computers[at].online; *online = !*online; }
                     _ => self.work(at)?,
                 },
             }
         }
         if self.plan.mode == Mode::Alone { before = self.computers[0].disk.picture(); }
+        self.server.unlock_all();
+        self.server.give_out_all();
         self.rest()?;
         self.check(&before)
     }
@@ -119,6 +141,10 @@ impl World {
         let Some(engine) = &mut computer.engine else { computer.engine = Some(Engine::new(computer.config.clone(), computer.stored.clone())); return };
         // Without news from the disk, the caller asks for a pass every now and then.
         if !computer.config.notices && engine.is_idle() && !computer.disk.notices.is_empty() { computer.disk.notices.clear(); engine.handle(Event::NoticesLost, now); }
+        if engine.status().asked.is_some() {
+            // Somebody looks at the question, sooner or later.
+            if self.chance.percent(10) { let answer = if self.chance.percent(50) { Answer::GoOn } else { Answer::PutBack }; if self.plan.talk { println!("{now:>7} {} is told {answer:?}", computer.name); } engine.handle(Event::Answered(answer), now); return; }
+        }
         let Some(job) = engine.next(now) else { return };
         if let Command::Save(records) = job.command { for record in records { computer.stored.apply(record); } return; }
         if self.plan.talk { println!("{:>7} {} asks {:?}", now, computer.name, job.command); }
@@ -137,6 +163,7 @@ impl World {
             engine.handle(Event::Done(flying.job.token, flying.outcome.expect("just looked")), now);
             return Ok(());
         }
+        let trouble = self.plan.trouble && self.chance.percent(5);
         let (disk, server) = (&mut computer.disk, &mut self.server);
         let flying = &mut computer.flying[one];
         let on_server = matches!(flying.job.command, Command::Fetch { .. } | Command::ReadLog { .. } | Command::ReadAll | Command::ReadBelow { .. } | Command::WhatBecameOf { .. } | Command::CreateFolder { .. } | Command::Upload { .. } | Command::MoveThere { .. } | Command::Trash { .. });
@@ -145,6 +172,9 @@ impl World {
             Command::Save(_) => return Ok(()),
             Command::List { dir, spot } => disk.list(*dir, spot),
             Command::ListAside => disk.list_aside(),
+            Command::Read { .. } | Command::Upload { .. } if trouble && flying.sent.is_none() => Outcome::Failed(Failure::Busy),
+            Command::Put { .. } | Command::MakeFolder { .. } if trouble => Outcome::Failed(Failure::Full),
+            Command::Remove { .. } | Command::Move { .. } if trouble => Outcome::Failed(Failure::Busy),
             Command::Read { id, spot, print } => disk.read(*id, spot, *print),
             Command::MakeFolder { dir, spot, name } => disk.make_folder(*dir, spot, name),
             Command::Move { id, from, dir, to, name } => disk.rename(*id, from, *dir, to, name),
@@ -153,9 +183,11 @@ impl World {
             Command::Put { stage, dir, spot, name, over } => disk.put(*stage, *dir, spot, name, *over),
             Command::Discard { stage } => { disk.discard(*stage); Outcome::Done }
             Command::Fetch { id, version, content, .. } => match server.fetch(id, *version, *content) { Ok(content) => disk.stage(content), Err(failure) => Outcome::Failed(failure) },
+            Command::ReadLog { .. } if computer.view != server.view => Outcome::Log { changes: vec![], position: 0, more: false, whole: false },
             Command::ReadLog { after, wait } => { if *wait && *after == server.head() { return Ok(()); } server.read_log(*after, small) }
             Command::ReadAll | Command::ReadBelow { .. } => {
                 if flying.walk.is_none() {
+                    if matches!(flying.job.command, Command::ReadAll) { computer.view = server.view; }
                     match server.begin_walk(if let Command::ReadBelow { id } = &flying.job.command { Some(id) } else { None }) { Ok(walk) => flying.walk = Some(walk), Err(failure) => { flying.outcome = Some(Outcome::Failed(failure)); return Ok(()); } }
                 }
                 match server.go_on(flying.walk.as_mut().expect("just begun")) { Some(outcome) => outcome, None => return Ok(()) }
@@ -200,7 +232,7 @@ impl World {
                 self.work(at)?;
                 let head = self.server.head();
                 let computer = &self.computers[at];
-                done &= computer.disk.notices.is_empty() && computer.engine.as_ref().is_some_and(|engine| engine.is_idle() && engine.state().remote.position == head)
+                done &= computer.view == self.server.view && computer.disk.notices.is_empty() && computer.engine.as_ref().is_some_and(|engine| engine.is_idle() && engine.state().remote.position == head)
                     && computer.flying.iter().all(|one| matches!(one.job.command, Command::ReadLog { .. }) && one.outcome.is_none());
             }
             quiet = if done { quiet + 1 } else { 0 };
@@ -284,6 +316,25 @@ impl World {
         }
     }
 
+    /// Somebody decides which folders a computer should have.
+    fn choose_folders(&mut self, at: usize) {
+        let folders: Vec<RemoteId> = self.server.visible().into_iter().filter(|(_, node)| node.kind == Kind::Folder).map(|(id, _)| id).collect();
+        let Some(id) = self.chance.pick(&folders).cloned() else { return };
+        let skip = self.chance.percent(60);
+        let computer = &mut self.computers[at];
+        if self.plan.talk { println!("{:>7} {} should{} have {id:?}", self.now, computer.name, if skip { " not" } else { "" }); }
+        if let Some(engine) = &mut computer.engine { engine.handle(Event::Skip(id, skip), self.now); }
+    }
+
+    /// Somebody changes who may do what, or a file is checked again.
+    fn rights(&mut self) {
+        let visible = self.server.visible();
+        let Some((id, node)) = self.chance.pick(&visible).cloned() else { return };
+        let on = self.chance.percent(50);
+        if self.plan.talk { println!("{:>7} {id:?} is {}{}", self.now, if on { "" } else { "not " }, if node.kind == Kind::Folder { "locked" } else { "held back" }); }
+        if node.kind == Kind::Folder { self.server.lock(&id, on); } else { self.server.hold(&id, on); }
+    }
+
     /// Somebody does something in the web app.
     fn web(&mut self) {
         let name = self.name();
@@ -307,15 +358,16 @@ impl World {
 
     fn pictures(&self) -> String {
         let show = |all: &BTreeMap<String, Option<Content>>| all.iter().map(|(path, content)| format!("\n    {path}{}", content.map_or(String::new(), |c| format!(" = {}", c.digest[0])))).collect::<String>();
-        let mut text = format!("\n  server:{}", show(&self.server.picture()));
+        let mut text = format!("\n  server:{}", show(&self.server.picture(&BTreeSet::new())));
         for computer in &self.computers { text += &format!("\n  {}:{}", computer.name, show(&computer.disk.picture())); }
         text
     }
 
     fn check(&self, before: &BTreeMap<String, Option<Content>>) -> Result<(), String> {
-        let there = self.server.picture();
+        let there = self.server.picture(&BTreeSet::new());
         for computer in &self.computers {
-            if computer.disk.picture() != there { return Err(format!("{} and the server differ{}\n  {}", computer.name, self.pictures(), computer.engine.as_ref().map(|engine| engine.explain().join("\n  ")).unwrap_or_default())); }
+            let skipped = computer.engine.as_ref().map(|engine| engine.state().skipped.clone()).unwrap_or_default();
+            if computer.disk.picture() != self.server.picture(&skipped) { return Err(format!("{} and the server differ{}\n  {}", computer.name, self.pictures(), computer.engine.as_ref().map(|engine| engine.explain().join("\n  ")).unwrap_or_default())); }
             if !computer.disk.aside_is_empty() { return Err(format!("something is still put aside on {}", computer.name)); }
             let engine = computer.engine.as_ref().expect("at rest");
             if engine.state() != &computer.stored { return Err(format!("{} stored something else than it knows", computer.name)); }

@@ -23,11 +23,24 @@ fn main() {
     let (first, count, threads) = (number(0, 0), number(1, 10_000), number(2, 2));
     std::panic::set_hook(Box::new(|_| {}));
     let (next, failed, began) = (AtomicU64::new(first), Mutex::new(Vec::new()), Instant::now());
-    std::thread::scope(|scope| for _ in 0..threads { scope.spawn(|| loop {
-        let seed = next.fetch_add(1, Ordering::Relaxed);
-        if seed >= first + count || failed.lock().expect("no panic in here").len() >= 20 { break; }
-        if let Err(why) = one(seed, Plan::of(seed)) { failed.lock().expect("no panic in here").push((Plan::of(seed).steps, why)); }
-    }); });
+    let at: Vec<Mutex<Option<(u64, Instant)>>> = (0..threads).map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for mine in &at {
+            scope.spawn(|| loop {
+                let seed = next.fetch_add(1, Ordering::Relaxed);
+                if seed >= first + count || failed.lock().expect("no panic in here").len() >= 20 { break *mine.lock().expect("no panic in here") = None; }
+                *mine.lock().expect("no panic in here") = Some((seed, Instant::now()));
+                if let Err(why) = one(seed, Plan::of(seed)) { failed.lock().expect("no panic in here").push((Plan::of(seed).steps, why)); }
+            });
+        }
+        // A run that never ends is a finding, too.
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let running: Vec<(u64, Instant)> = at.iter().filter_map(|one| *one.lock().expect("no panic in here")).collect();
+            if running.is_empty() { break; }
+            if let Some((seed, _)) = running.iter().find(|(_, since)| since.elapsed().as_secs() > 20) { println!("(0 steps) seed {seed}: it does not end\n"); std::process::exit(1); }
+        }
+    });
     let mut failed = failed.into_inner().expect("no panic in here");
     failed.sort();
     for (steps, why) in failed.iter().take(3) { println!("({steps} steps) {why}\n"); }
