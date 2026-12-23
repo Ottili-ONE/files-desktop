@@ -192,6 +192,7 @@ impl Server {
 
     /// The pages of the tree, everything or what is in one folder. Answers the entries, the position of the first
     /// page, that of the last one, and what may be seen.
+    #[allow(clippy::type_complexity)]
     fn pages(&self, below: Option<&RemoteId>) -> Result<(Vec<(RemoteId, RemoteNode)>, u64, u64, String), Failure> {
         let mut nodes = Vec::new();
         let (mut cursor, mut first): (Option<String>, Option<u64>) = (None, None);

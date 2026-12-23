@@ -232,7 +232,8 @@ impl Local {
     fn detach(&mut self, id: LocalId) {
         self.missing.remove(&id);
         if let Some(Whereabouts::In(parent, name)) = self.nodes.get(&id).map(|node| node.at.clone()) {
-            if let Some(all) = self.children.get_mut(&parent) { if all.get(&name) == Some(&id) { all.remove(&name); } if all.is_empty() { self.children.remove(&parent); } }
+            if let Some(all) = self.children.get_mut(&parent) { if all.get(&name) == Some(&id) { all.remove(&name); }
+                if all.is_empty() { self.children.remove(&parent); } }
         }
     }
 }

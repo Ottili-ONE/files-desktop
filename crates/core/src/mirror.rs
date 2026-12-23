@@ -155,8 +155,10 @@ pub(crate) fn run(env: Env, commands: Receiver<Command>, out: Sender<Update>) {
             Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => break,
             Ok(Command::Reload) => { stop = true; retry_at = Instant::now(); }
             Ok(Command::SyncNow) => { retry_at = Instant::now(); backup_at = Instant::now(); if let Some(r) = &running { r.handle.scan(); } }
-            Ok(Command::Pause) => { if let Some(s) = svc.as_mut() { set_paused(s, true); } if let Some(r) = &running { r.handle.pause(true); } say(&out, Status::Paused); }
-            Ok(Command::Resume) => { if let Some(s) = svc.as_mut() { set_paused(s, false); } if let Some(r) = &running { r.handle.pause(false); } }
+            Ok(Command::Pause) => { if let Some(s) = svc.as_mut() { set_paused(s, true); }
+                if let Some(r) = &running { r.handle.pause(true); } say(&out, Status::Paused); }
+            Ok(Command::Resume) => { if let Some(s) = svc.as_mut() { set_paused(s, false); }
+                if let Some(r) = &running { r.handle.pause(false); } }
             Ok(Command::ConfirmDeletions) => { if let Some(r) = &running { r.handle.answer(Answer::GoOn); } }
             Ok(Command::KeepFiles) => { if let Some(r) = &running { r.handle.answer(Answer::PutBack); } }
             Err(RecvTimeoutError::Timeout) => {}
