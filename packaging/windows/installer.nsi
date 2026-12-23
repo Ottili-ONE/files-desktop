@@ -19,7 +19,9 @@ InstallDir "$LOCALAPPDATA\Programs\Ottili Files"
 InstallDirRegKey HKCU "Software\Ottili\Files" "InstallDir"
 RequestExecutionLevel user
 
-Icon "${__FILEDIR__}\ottili-files.ico"
+; Relative to this script's folder. Do not prefix ${__FILEDIR__}: makensis runs from the repository root in CI,
+; and the folder was then doubled ("packaging\windows\packaging\windows\ottili-files.ico").
+Icon "ottili-files.ico"
 
 VIProductVersion "${VERSION4}"
 VIFileVersion "${VERSION4}"
