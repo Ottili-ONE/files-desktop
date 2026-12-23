@@ -5,6 +5,15 @@ Notable changes to the Ottili Files desktop app, newest version first. The forma
 [semantic versioning](https://semver.org/spec/v2.0.0.html). Releases are tagged by the project
 owner; [RELEASE.md](RELEASE.md) is the checklist that gets one out the door.
 
+## Unreleased
+
+- New window, settings and first run.
+- Status marks in Nautilus, Nemo and Caja; a Finder extension for macOS (not verified on a Mac).
+- Choose which folders are on this computer.
+- Folder backup: one switch each for Desktop, Documents and Pictures, state per folder, its own thread; switched
+  off when another account signs in. Backups no longer come down again into the sync folder.
+- Pause for 2, 8 or 24 hours. "Show in folder" and "open in browser" per file.
+
 ## [0.2.0] — prepared 2026-12-21, tagging pending (owner's call)
 
 The trust wave: the app tells you what it is doing and what happened, it asks before it takes
