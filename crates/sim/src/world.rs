@@ -380,6 +380,9 @@ impl World {
             if !computer.disk.aside_is_empty() { return Err(format!("something is still put aside on {}", computer.name)); }
             let engine = computer.engine.as_ref().expect("at rest");
             if engine.state() != &computer.stored { return Err(format!("{} stored something else than it knows", computer.name)); }
+            let mut again = State::new(Disk::root());
+            for record in engine.state().records() { again.apply(record); }
+            if &again != engine.state() { return Err(format!("{}: the state cannot be made again from its records", computer.name)); }
         }
         let live: BTreeSet<[u8; 32]> = there.values().flatten().map(|content| content.digest).collect();
         if let Some(lost) = self.owed.iter().find(|one| !live.contains(*one)) { return Err(format!("content {} is lost{}", lost[0], self.pictures())); }

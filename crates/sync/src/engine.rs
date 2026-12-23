@@ -34,7 +34,7 @@ pub struct Config {
 // ------------------------------------------------------------------------------------------------- the state
 
 /// A new file or folder on its way to the server.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Creating { pub local: LocalId, pub kind: Kind }
 
 /// Everything that has to survive. Rebuilt exactly by applying the records in their order.
@@ -52,7 +52,7 @@ pub struct State {
 }
 
 /// One change of the state. All of them go through [`State::apply`], so what is stored cannot differ from what is in memory.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Record {
     RemoteClear,
     RemoteSet(RemoteId, RemoteNode),
@@ -75,6 +75,19 @@ impl State {
         let mut agreed = AgreedTree::default();
         agreed.set(RemoteId::top(), Agreed { local: root, kind: Kind::Folder, parent: RemoteId::top(), name: "".into(), version: 0, content: None });
         State { remote: Remote::unread(), local: Local::new(root), agreed, pending: BTreeMap::new(), arriving: BTreeMap::new(), skipped: BTreeSet::new(), counter: 0, asked: None }
+    }
+
+    /// The shortest list of records that makes this state again, from [`State::new`] with the same root.
+    pub fn records(&self) -> Vec<Record> {
+        let mut all = vec![Record::Counter(self.counter), Record::Asked(self.asked)];
+        all.extend(self.skipped.iter().map(|id| Record::Skip(id.clone(), true)));
+        all.extend(self.remote.iter().map(|(id, node)| Record::RemoteSet(id.clone(), node.clone())));
+        all.push(Record::Position { position: self.remote.position, until: self.remote.until });
+        all.extend(self.local.iter().map(|(id, node)| Record::LocalSet(*id, node.clone())));
+        all.extend(self.agreed.iter().map(|(id, agreed)| Record::Agree(id.clone(), agreed.clone())));
+        all.extend(self.pending.iter().map(|(key, one)| Record::Pending(key.clone(), one.clone())));
+        all.extend(self.arriving.iter().map(|(id, one)| Record::Arriving(id.clone(), Some(*one))));
+        all
     }
 
     pub fn apply(&mut self, record: Record) {
@@ -205,7 +218,7 @@ pub enum Event {
 }
 
 /// The emergency brake was pulled: so many files would be deleted on the server, deleted here, or get a new content.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Asked { pub trash: usize, pub remove: usize, pub overwrite: usize, pub allowed: bool }
 
 #[derive(Clone, PartialEq, Debug, Default)]

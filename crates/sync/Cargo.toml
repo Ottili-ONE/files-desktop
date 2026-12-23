@@ -10,3 +10,4 @@ repository.workspace = true
 
 [dependencies]
 unicode-normalization = "0.1"
+serde = { version = "1", features = ["derive", "rc"] }

@@ -3565,6 +3565,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ottili-files-client"
+version = "0.2.0"
+dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "libc",
+ "log",
+ "notify",
+ "ottili-files-sync",
+ "rand 0.8.8",
+ "reqwest",
+ "rusqlite",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "ottili-files-core"
 version = "0.2.0"
 dependencies = [
@@ -3623,6 +3641,7 @@ dependencies = [
 name = "ottili-files-sync"
 version = "0.2.0"
 dependencies = [
+ "serde",
  "unicode-normalization",
 ]
 

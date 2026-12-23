@@ -8,7 +8,7 @@ use std::sync::Arc;
 pub type Digest = [u8; 32];
 
 /// How the server calls a file or folder. The empty one is the top, above the spaces.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RemoteId(pub Arc<str>);
 
 impl RemoteId {
@@ -18,22 +18,22 @@ impl RemoteId {
 impl From<&str> for RemoteId { fn from(id: &str) -> Self { RemoteId(id.into()) } }
 
 /// How the disk tells one file from another, whatever its name: on Linux the number of the inode and when it was born.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LocalId(pub u64, pub u64);
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Kind { File, Folder }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Content { pub digest: Digest, pub size: u64 }
 
 /// What of a file can be seen without reading it. If it is the same as before, so is the content.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Print { pub size: u64, pub modified: i128, pub changed: i128 }
 
 // ---------------------------------------------------------------------------------------------------- the server
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RemoteNode {
     pub kind: Kind,
     pub parent: RemoteId,
@@ -132,7 +132,7 @@ impl Remote {
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Spot { pub aside: Option<LocalId>, pub path: Vec<Name> }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Whereabouts {
     In(LocalId, Name),
     /// Put aside by the engine itself, on its way to another place.
@@ -141,7 +141,7 @@ pub enum Whereabouts {
     Missing,
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LocalNode {
     pub kind: Kind,
     pub at: Whereabouts,
@@ -240,7 +240,7 @@ impl Local {
 // ------------------------------------------------------------------------------------------------- the agreement
 
 /// The last state in which server and disk were the same, for one node.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Agreed {
     pub local: LocalId,
     pub kind: Kind,
