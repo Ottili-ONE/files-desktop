@@ -114,7 +114,11 @@ pub fn kind_of(name: &str) -> &'static str {
 /// Where a path of the lists is on this computer. Backups name theirs in full, the mirror from its folder.
 pub fn local_of(root: &Path, path: &str) -> PathBuf {
     let p = Path::new(path);
-    if p.is_absolute() { p.to_path_buf() } else { root.join(p) }
+    if p.is_absolute() { return p.to_path_buf(); }
+    // Piece by piece, so that the result has this system's separator throughout: Explorer wants that.
+    let mut at = root.to_path_buf();
+    at.extend(path.split('/').filter(|part| !part.is_empty()));
+    at
 }
 
 fn row(name: &str, detail: Vec<String>, kind: &str, mark: &str, root: &Path, path: &str) -> FileRow {
@@ -309,7 +313,8 @@ mod tests {
         ], Path::new("/home/a/Files"), &en());
         assert_eq!((rows[0].name.as_str(), rows[0].detail.as_str(), rows[0].kind.as_str(), rows[0].mark.as_str()), ("plan.pdf", "Uploading · 1.0 MB of 4.0 MB · Reports", "pdf", "busy"));
         assert!((rows[0].progress - 0.25).abs() < 1e-6 && rows[0].ok);
-        assert_eq!(rows[0].path.as_str(), "/home/a/Files/Private/Reports/plan.pdf");
+        let inside = ["Private", "Reports", "plan.pdf"].join(std::path::MAIN_SEPARATOR_STR);
+        assert!(rows[0].path.ends_with(&inside) && rows[0].path.starts_with("/home/a/Files"), "one kind of separator: {}", rows[0].path);
         assert_eq!((rows[1].detail.as_str(), rows[1].progress), ("Waiting to download · Reports", -1.0));
         assert_eq!((rows[2].detail.as_str(), rows[2].ok, rows[2].mark.as_str()), ("Your Ottili Files storage is full", false, "error"));
     }
