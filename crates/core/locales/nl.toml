@@ -18,6 +18,7 @@ signin_button = "Aanmelden via de browser"
 signin_no_browser = "De browser opende niet op deze computer. Meld je aan met het adres hieronder, in een willekeurige browser:"
 signin_waiting_any_browser = "Wachten op jou…"
 settings_broken = "Je instellingsbestand kon niet worden gelezen, dus de app startte met de gebruikelijke standaardinstellingen. Er werd een kopie van het defecte bestand bewaard als „settings.toml.bak” ernaast, zodat je je keuzes met de hand kunt herstellen."
+cli_settings_broken_stop = "Er is niets gesynchroniseerd. Zet het instellingenbestand terug of kies je map opnieuw en start dan nog eens."
 
 folder_title = "Waar moeten je bestanden staan?"
 folder_body = "Ottili Files maakt hier een map aan. Alles wat je erin zet, blijft gesynchroniseerd."

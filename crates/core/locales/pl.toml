@@ -18,6 +18,7 @@ signin_button = "Zaloguj się w przeglądarce"
 signin_no_browser = "Przeglądarka nie otwarła się na tym komputerze. Zaloguj się za pomocą poniższego adresu w dowolnej przeglądarce:"
 signin_waiting_any_browser = "Czekamy…"
 settings_broken = "Nie udało się odczytać pliku ustawień, więc aplikacja uruchomiła się z domyślnymi ustawieniami. Kopia uszkodzonego pliku została zapisana obok jako „settings.toml.bak”, aby można było odzyskać swoje wybory ręcznie."
+cli_settings_broken_stop = "Nic nie zostało zsynchronizowane. Przywróć plik ustawień lub ponownie wybierz folder, a potem uruchom jeszcze raz."
 
 folder_title = "Gdzie mają leżeć Twoje pliki?"
 folder_body = "Ottili Files utworzy tutaj folder. Wszystko, co do niego wrzucisz, pozostanie zsynchronizowane."

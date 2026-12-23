@@ -93,6 +93,11 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
     if ottili_files_core::config::settings_file_was_broken() { eprintln!("{}", lang.t("settings_broken")); }
     let fail = |e: Error| { eprintln!("{}", lang.tf("cli_error", &[("message", &e.describe(&lang))])); };
     let cmd: Vec<&str> = args.iter().map(String::as_str).collect();
+    // With the choices unreadable nothing is synced: the defaults name another folder and forget what was unticked.
+    if ottili_files_core::config::settings_file_was_broken() && matches!(cmd.as_slice(), ["run"] | ["sync"]) {
+        eprintln!("{}", lang.t("cli_settings_broken_stop"));
+        return Err(());
+    }
     match cmd.as_slice() {
         [] | ["help"] | ["--help"] | ["-h"] => { out_raw!("{HELP}"); Ok(()) }
         ["version"] | ["--version"] | ["-V"] => { out!("{}", env!("CARGO_PKG_VERSION")); Ok(()) }

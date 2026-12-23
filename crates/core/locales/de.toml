@@ -18,6 +18,7 @@ signin_button = "Im Browser anmelden"
 signin_no_browser = "Der Browser hat sich auf diesem Computer nicht geöffnet. Melde dich mit der Adresse unten in einem beliebigen Browser an:"
 signin_waiting_any_browser = "Warte auf dich…"
 settings_broken = "Deine Einstellungsdatei konnte nicht gelesen werden, die App startet mit ihren üblichen Standardeinstellungen. Eine Kopie der defekten Datei wurde als „settings.toml.bak“ daneben gespeichert, damit sich deine Auswahl von Hand wiederherstellen lässt."
+cli_settings_broken_stop = "Nichts wurde abgeglichen. Stelle die Einstellungsdatei wieder her oder wähle deinen Ordner neu, und starte dann erneut."
 
 folder_title = "Wo sollen deine Dateien liegen?"
 folder_body = "Ottili Files legt hier einen Ordner an. Alles, was du hineinlegst, bleibt abgeglichen."

@@ -18,6 +18,7 @@ signin_button = "Iniciar sesión con el navegador"
 signin_no_browser = "El navegador no se abrió en este equipo. Inicia sesión con la dirección de abajo, en cualquier navegador:"
 signin_waiting_any_browser = "Esperando…"
 settings_broken = "No se pudo leer tu archivo de configuración, así que la aplicación empezó con sus valores habituales. Se guardó una copia del archivo dañado como «settings.toml.bak» al lado, para que puedas recuperar tus ajustes a mano."
+cli_settings_broken_stop = "No se ha sincronizado nada. Restaura el archivo de ajustes o elige de nuevo tu carpeta y vuelve a iniciar."
 
 folder_title = "¿Dónde deben estar tus archivos?"
 folder_body = "Ottili Files crea aquí una carpeta. Todo lo que pongas en ella se mantiene sincronizado."

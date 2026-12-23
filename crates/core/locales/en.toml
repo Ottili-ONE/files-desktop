@@ -18,6 +18,7 @@ signin_button = "Sign in with your browser"
 signin_no_browser = "The browser did not open on this computer. Sign in with the address below, in any browser:"
 signin_waiting_any_browser = "Waiting for you…"
 settings_broken = "Your settings file could not be read, so the app started with its usual defaults. A copy of the broken file was saved as “settings.toml.bak” next to it, so your choices can be recovered by hand."
+cli_settings_broken_stop = "Nothing was synced. Restore the settings file or choose your folder again, then start once more."
 
 folder_title = "Where should your files live?"
 folder_body = "Ottili Files makes a folder here. Everything you put in it is kept in sync."

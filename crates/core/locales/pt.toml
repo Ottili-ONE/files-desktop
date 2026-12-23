@@ -18,6 +18,7 @@ signin_button = "Iniciar sessão no navegador"
 signin_no_browser = "O navegador não abriu neste computador. Inicie sessão com o endereço abaixo, em qualquer navegador:"
 signin_waiting_any_browser = "A aguardar…"
 settings_broken = "O ficheiro de definições não pôde ser lido, pelo que a aplicação iniciou com os seus valores habituais. Foi guardada uma cópia do ficheiro danificado como «settings.toml.bak» ao lado, para que possa recuperar as suas escolhas à mão."
+cli_settings_broken_stop = "Nada foi sincronizado. Restaure o ficheiro de definições ou escolha novamente a sua pasta e volte a iniciar."
 
 folder_title = "Onde devem ficar os seus ficheiros?"
 folder_body = "O Ottili Files cria aqui uma pasta. Tudo o que colocar nela fica sincronizado."

@@ -102,7 +102,7 @@ The marks come from the running app over a Unix socket that only your own user c
   (or with `ottili-files device rename <name>`), when the server supports it.
 - Tray icon, start at sign-in, notifications for "signed out", "many files removed", "changed in two places",
   "could not be synced", "disk full" and finished backups.
-- A support log (`client.log`) in the data folder. A settings file that cannot be read is said so, and a copy of it
+- A support log (`client.log`) in the data folder. A settings file that cannot be read is said so, nothing is synced with its choices missing, and a copy of it
   is kept (`settings.toml.bak`).
 - A sidebar entry with the Ottili Files picture on Windows and Linux (Nautilus, Nemo, Thunar, Dolphin).
 

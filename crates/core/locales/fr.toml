@@ -18,6 +18,7 @@ signin_button = "Se connecter avec le navigateur"
 signin_no_browser = "Le navigateur ne s’est pas ouvert sur cet ordinateur. Connectez-vous avec l’adresse ci-dessous, dans n’importe quel navigateur :"
 signin_waiting_any_browser = "En attente de vous…"
 settings_broken = "Votre fichier de paramètres n’a pas pu être lu ; l’application a démarré avec ses paramètres habituels. Une copie du fichier endommagé a été enregistrée à côté sous le nom « settings.toml.bak », pour que vos choix puissent être récupérés à la main."
+cli_settings_broken_stop = "Rien n’a été synchronisé. Restaurez le fichier de réglages ou choisissez à nouveau votre dossier, puis relancez."
 
 folder_title = "Où ranger vos fichiers ?"
 folder_body = "Ottili Files crée un dossier ici. Tout ce que vous y déposez reste synchronisé."
