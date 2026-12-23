@@ -1,6 +1,6 @@
 //! The status marks of the file manager, as the settings see them: can they be shown here, are they on, and what
 //! is missing. Linux: the extension of `ottili-files-core::marks`. macOS: the Finder extension inside the app
-//! bundle, switched with the system's `pluginkit` (built by `packaging/macos`, not verified on a Mac).
+//! bundle, switched with the system's `pluginkit` (built by `packaging/macos`; never tried in a Finder).
 use ottili_files_core::config::{Env, Paths};
 use ottili_files_core::i18n::Lang;
 

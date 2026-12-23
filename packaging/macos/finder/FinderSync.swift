@@ -1,5 +1,5 @@
-// Ottili Files in the Finder: a mark on each file and two menu entries. NOT VERIFIED: this has never been compiled
-// or run on a Mac.
+// Ottili Files in the Finder: a mark on each file and two menu entries. NOT VERIFIED: it compiles on the build
+// server, and has never been loaded into a Finder.
 //
 // It asks the running app over its status socket (see crates/core/src/status_socket.rs) and changes nothing.
 import Cocoa

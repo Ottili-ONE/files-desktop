@@ -78,8 +78,9 @@ A right click offers "Open in Ottili Files" and "Copy link".
   (`python3-nautilus`, `nemo-python` or `python-caja`), and the file manager has to be restarted. Thunar and
   Dolphin have no marks. The extension is tested against the running app with a stand-in for the file manager; how
   a real file manager draws the marks has not been checked.
-- **macOS: a Finder extension** (`packaging/macos/finder`). **Not verified: it has never been compiled or run on a
-  Mac.** If it does not build, the app is packaged without it.
+- **macOS: a Finder extension** (`packaging/macos/finder`). It compiles and is signed on the build server.
+  **Not verified: it has never been loaded into a Finder**, so nobody has seen its marks or its menu. If it does not
+  build, the app is packaged without it.
 - **Windows:** no marks yet.
 
 The marks come from the running app over a Unix socket that only your own user can open
@@ -113,8 +114,8 @@ The marks come from the running app over a Unix socket that only your own user c
 - **No "files on demand"** (placeholders that download when opened): everything you sync is stored on the computer.
   It needs macOS File Provider or Windows Cloud Files and is not built. Use "choose folders" to save space.
 - Windows still uses the engine of version 0.2; the new engine runs on Linux and macOS. On Windows, "choose
-  folders" only covers whole spaces, and pausing and backups run on the old engine. The macOS build has not been
-  run yet.
+  folders" only covers whole spaces, and pausing and backups run on the old engine. On macOS the app builds and
+  passes its tests on the build server; nobody has used it on a Mac yet.
 - Large files are transferred whole: only the parts that did not arrive are sent again, not only the changed ones.
 - Links (symbolic) are left alone and not mirrored. A file with several names (hard links) is mirrored once per name.
 - Windows and macOS builds are checked by automated builds and tests, but the interface has had less hands-on

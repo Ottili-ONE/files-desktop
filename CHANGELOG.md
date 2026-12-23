@@ -8,7 +8,7 @@ owner; [RELEASE.md](RELEASE.md) is the checklist that gets one out the door.
 ## Unreleased
 
 - New window, settings and first run.
-- Status marks in Nautilus, Nemo and Caja; a Finder extension for macOS (not verified on a Mac).
+- Status marks in Nautilus, Nemo and Caja; a Finder extension for macOS (compiles; never tried in a Finder).
 - Choose which folders are on this computer.
 - Folder backup: one switch each for Desktop, Documents and Pictures, state per folder, its own thread; switched
   off when another account signs in. Backups no longer come down again into the sync folder.

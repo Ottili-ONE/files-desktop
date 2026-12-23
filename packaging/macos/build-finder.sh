@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds the Finder extension (marks and menu) into an app bundle. Runs on macOS only, and has NOT been run on one
-# yet. Usage: packaging/macos/build-finder.sh <version> <path to the .app>
+# Builds the Finder extension (marks and menu) into an app bundle. Runs on macOS only. It builds on the build
+# server; the result has NOT been tried in a Finder. Usage: packaging/macos/build-finder.sh <version> <path to the .app>
 set -euo pipefail
 VERSION="${1:?version}"; APP="${2:?app bundle}"
 SRC="$(cd "$(dirname "$0")/finder" && pwd)"
