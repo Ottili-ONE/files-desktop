@@ -1,8 +1,8 @@
 //! Turns the state of the sync worker into what the windows and the tray show. No window code here, so the
 //! same functions feed the real windows and the design screenshots.
-use crate::{ActivityRow, PanelWindow};
+use crate::{ActivityRow, FileRow, PanelWindow};
 use ottili_files_core::api::Quota;
-use ottili_files_core::daemon::Status;
+use ottili_files_core::daemon::{FileNow, FileState, FileWork, Status};
 use ottili_files_core::fmt;
 use ottili_files_core::i18n::Lang;
 use ottili_files_core::store::ActivityItem;
@@ -14,12 +14,15 @@ pub struct Model {
     pub held: usize,
     pub quota: Option<Quota>,
     pub activity: Vec<ActivityItem>,
+    /// What is not done yet, and how many more there are than are named.
+    pub files: Vec<FileNow>,
+    pub more: usize,
     /// Set once a sync round has told us anything; before that the text says "not synced yet".
     pub last_sync: Option<i64>,
 }
 
 impl Default for Model {
-    fn default() -> Self { Model { status: Status::Idle { last_sync: None }, held: 0, quota: None, activity: vec![], last_sync: None } }
+    fn default() -> Self { Model { status: Status::Idle { last_sync: None }, held: 0, quota: None, activity: vec![], files: vec![], more: 0, last_sync: None } }
 }
 
 /// How the state looks: the colour of the dot and the words next to it.
@@ -50,10 +53,12 @@ pub fn headline(status: &Status, lang: &Lang, now: i64) -> Headline {
             subline: current.clone(),
             progress: if *total > 0 { *done as f32 / *total as f32 } else { -1.0 },
         },
-        Status::Paused => Headline { state: "off", headline: lang.t("status_paused"), subline: String::new(), progress: -1.0 },
-        Status::Offline => Headline { state: "warn", headline: lang.t("status_offline"), subline: String::new(), progress: -1.0 },
+        Status::Paused => Headline { state: "off", headline: lang.t("status_paused"), subline: lang.t("status_paused_sub"), progress: -1.0 },
+        Status::Offline => Headline { state: "warn", headline: lang.t("status_offline"), subline: lang.t("status_offline_sub"), progress: -1.0 },
+        Status::DiskFull => Headline { state: "warn", headline: lang.t("status_disk_full"), subline: lang.t("status_disk_full_sub"), progress: -1.0 },
         Status::SignedOut => Headline { state: "warn", headline: lang.t("status_signed_out"), subline: lang.t("err_session_ended"), progress: -1.0 },
-        Status::Attention { detail } => Headline { state: "warn", headline: lang.t("status_attention"), subline: detail.clone(), progress: -1.0 },
+        // The detail is the key of a text, or already a sentence; a sentence has no translation and stays.
+        Status::Attention { detail } => Headline { state: "warn", headline: lang.t("status_attention"), subline: if detail.is_empty() { String::new() } else { lang.t(detail) }, progress: -1.0 },
     }
 }
 
@@ -108,11 +113,37 @@ fn reason(kind: &str, detail: &str, lang: &Lang) -> String {
     }
 }
 
+/// The name of a file and the folder it is in.
+fn split(path: &str) -> (&str, &str) { path.rsplit_once('/').map_or((path, ""), |(folder, name)| (name, folder)) }
+
+pub fn file_rows(files: &[FileNow], lang: &Lang) -> Vec<FileRow> {
+    files.iter().map(|one| {
+        let (name, folder) = split(&one.path);
+        let work = match one.work { FileWork::Upload => "upload", FileWork::Download => "download", FileWork::Check => "check", FileWork::Change => "change" };
+        let mut parts = vec![];
+        let (mut progress, mut ok) = (-1.0, true);
+        match &one.state {
+            FileState::Waiting => parts.push(lang.t(&format!("file_wait_{work}"))),
+            FileState::Running { done, total } => {
+                parts.push(lang.t(&format!("file_run_{work}")));
+                if *total > 0 {
+                    parts.push(lang.tf("file_bytes", &[("done", &fmt::bytes(*done)), ("total", &fmt::bytes(*total))]));
+                    progress = fmt::fraction(*done, *total);
+                }
+            }
+            FileState::Failed(why) => { parts.push(lang.t(why)); ok = false; }
+        }
+        if !folder.is_empty() { parts.push(folder.to_string()); }
+        FileRow { title: name.into(), detail: parts.join(" · ").into(), progress, ok }
+    }).collect()
+}
+
 pub fn activity_rows(items: &[ActivityItem], lang: &Lang, now: i64) -> Vec<ActivityRow> {
     items.iter().map(|a| {
         let mut parts = vec![];
         if let Some(k) = action_key(&a.kind) { parts.push(lang.t(k)); }
-        let why = reason(&a.kind, &a.detail, lang);
+        // Of a file both sides changed, the other name is where this computer's version is now.
+        let why = if a.kind == "conflict" && !a.detail.is_empty() { lang.tf("act_conflict_copy", &[("name", &a.detail)]) } else { reason(&a.kind, &a.detail, lang) };
         if !why.is_empty() { parts.push(why); }
         parts.push(fmt::ago(lang, a.at, now));
         ActivityRow { title: SharedString::from(a.path.as_str()), detail: SharedString::from(parts.join(" · ")), ok: a.ok }
@@ -131,6 +162,10 @@ pub fn fill_panel(w: &PanelWindow, m: &Model, lang: &Lang, staging: bool, now: i
     w.set_held(m.held as i32);
     w.set_held_text(lang.tf("status_held", &[("count", &m.held.to_string())]).into());
     w.set_activity(ModelRc::new(VecModel::from(activity_rows(&m.activity, lang, now))));
+    // Signed out, nothing is on its way, and the names are nobody's business.
+    let signed_out = m.status == Status::SignedOut;
+    w.set_files(ModelRc::new(VecModel::from(if signed_out { vec![] } else { file_rows(&m.files, lang) })));
+    w.set_files_more(if m.more > 0 && !signed_out { lang.tf("files_more", &[("count", &m.more.to_string())]).into() } else { "".into() });
     match m.quota.as_ref().and_then(|q| fmt::quota_line(q, lang)) {
         Some((text, fraction)) => { w.set_has_quota(true); w.set_quota_text(text.into()); w.set_quota_fraction(fraction); }
         None => w.set_has_quota(false),
@@ -163,6 +198,29 @@ mod tests {
         assert_eq!(headline(&Status::Offline, &en(), 0).state, "warn");
         assert_eq!(headline(&Status::SignedOut, &en(), 0).state, "warn");
         assert_eq!(headline(&Status::Paused, &en(), 0).state, "off");
+    }
+
+    #[test]
+    fn unfinished_files_say_what_happens_to_them_and_why_not() {
+        let now = |work, state| FileNow { path: "Private/Reports/plan.pdf".into(), work, state };
+        let rows = file_rows(&[
+            now(FileWork::Upload, FileState::Running { done: 1_000_000, total: 4_000_000 }),
+            now(FileWork::Download, FileState::Waiting),
+            now(FileWork::Upload, FileState::Failed("why_quota")),
+        ], &en());
+        assert_eq!((rows[0].title.as_str(), rows[0].detail.as_str()), ("plan.pdf", "Uploading · 1.0 MB of 4.0 MB · Private/Reports"));
+        assert!((rows[0].progress - 0.25).abs() < 1e-6 && rows[0].ok);
+        assert_eq!((rows[1].detail.as_str(), rows[1].progress), ("Waiting to download · Private/Reports", -1.0));
+        assert_eq!(rows[2].detail.as_str(), "Your Ottili Files storage is full · Private/Reports");
+        assert!(!rows[2].ok);
+    }
+
+    #[test]
+    fn a_conflict_names_both_files() {
+        let item = ActivityItem { id: 1, at: 1000, kind: "conflict".into(), path: "Private/a.txt".into(), detail: "a (conflict copy, Laptop).txt".into(), ok: true };
+        let rows = activity_rows(&[item], &en(), 1000);
+        assert_eq!(rows[0].title.as_str(), "Private/a.txt");
+        assert_eq!(rows[0].detail.as_str(), "Both changed, kept both · your version is now “a (conflict copy, Laptop).txt” · just now");
     }
 
     #[test]

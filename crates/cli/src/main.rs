@@ -144,7 +144,7 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
             let count = |kinds: &[&str]| kinds.iter().filter_map(|k| counts.get(*k)).sum::<usize>().to_string();
             let held = report.engine.asked.map_or(0, |asked| asked.trash + asked.remove + asked.overwrite);
             if held > 0 { out!("{}", lang.tf("status_held", &[("count", &held.to_string())])); }
-            out!("{}", lang.tf("cli_sync_done", &[("up", &count(&["uploaded"])), ("down", &count(&["downloaded"])), ("del", &count(&["deleted-local", "deleted-remote"])), ("conflicts", &count(&["conflict"])), ("failed", &report.engine.problems.len().to_string())]));
+            out!("{}", lang.tf("cli_sync_done", &[("up", &count(&["uploaded"])), ("down", &count(&["downloaded"])), ("del", &count(&["deleted-local", "deleted-remote"])), ("conflicts", &count(&["conflict"])), ("failed", &report.open.iter().filter(|one| matches!(one.phase, ottili_files_core::mirror::Phase::Failed(_))).count().to_string())]));
             let failed = match svc.back_up(&Control::new(), &mut |e| if let Event::Item { kind, path, ok, .. } = e { out!("  {} {kind} {path}", if ok { "✓" } else { "✗" }); }) {
                 Ok(sum) => sum.report.failed + sum.errors.len(),
                 Err(e) => { fail(e); return Err(()); }
@@ -181,7 +181,8 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
                     Update::Status(Status::Idle { .. }) => out!("{}", lang.t("status_ok")),
                     Update::Status(Status::Offline) => out!("{}", lang.t("status_offline")),
                     Update::Status(Status::SignedOut) => { out!("{}", lang.t("cli_not_signed_in")); handle.send(Command::Quit); break; }
-                    Update::Status(Status::Attention { detail }) => out!("{} {detail}", lang.t("status_attention")),
+                    Update::Status(Status::Attention { detail }) => out!("{} {}", lang.t("status_attention"), if detail.is_empty() { String::new() } else { lang.t(&detail) }),
+                    Update::Status(Status::DiskFull) => out!("{}", lang.t("status_disk_full")),
                     Update::Item { kind, path, ok, .. } => out!("  {} {kind} {path}", if ok { "✓" } else { "✗" }),
                     Update::BackupDone { pair, .. } => out!("  ✓ {}", lang.tf("notify_backup_done", &[("name", &backup::pair_name(&settings.backups, &pair))])),
                     _ => {}

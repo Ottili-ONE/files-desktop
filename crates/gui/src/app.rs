@@ -209,6 +209,7 @@ impl App {
                 Update::Status(s) => {
                     if matches!(s, Status::Idle { .. } | Status::Attention { .. }) { reload_activity = true; }
                     if matches!(s, Status::SignedOut) && !matches!(m.status, Status::SignedOut) { say.push(lang.t("notify_signed_out")); }
+                    if matches!(s, Status::DiskFull) && !matches!(m.status, Status::DiskFull) { say.push(lang.t("notify_disk_full")); }
                     if let Status::Attention { detail } = &s {
                         // A round ended with a real error: the person should hear about it, not only see it.
                         if !detail.is_empty() && !matches!(m.status, Status::Attention { .. }) { say.push(lang.t("notify_error")); }
@@ -223,6 +224,7 @@ impl App {
                     }
                 }
                 Update::Quota(q) => m.quota = Some(q),
+                Update::Files { files, more } => { m.files = files; m.more = more; }
                 Update::Held(h) => {
                     if h > 0 && m.held == 0 { say.push(lang.t("notify_held")); }
                     m.held = h;

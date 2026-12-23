@@ -35,8 +35,26 @@ pub enum Status {
     Paused,
     Offline,
     SignedOut,
-    /// Something the person should look at (`detail` is a short message, may be empty).
+    /// Something the person should look at (`detail` is a short message or the key of one, may be empty).
     Attention { detail: String },
+    /// This computer has no room for what should be stored on it.
+    DiskFull,
+}
+
+/// A file or folder that is not done yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileNow { pub path: String, pub work: FileWork, pub state: FileState }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileWork { Upload, Download, Check, Change }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileState {
+    Waiting,
+    /// Bytes moved and in all; both 0 where there is nothing to count.
+    Running { done: u64, total: u64 },
+    /// Why not, as the key of a text.
+    Failed(&'static str),
 }
 
 #[derive(Clone, Debug)]
@@ -49,6 +67,8 @@ pub enum Update {
     Held(usize),
     /// A backup folder finished uploading something (`pair` is its pair id, `at` the time).
     BackupDone { pair: String, at: i64 },
+    /// What is not done yet: the first of them by name, and how many more there are.
+    Files { files: Vec<FileNow>, more: usize },
 }
 
 pub struct Handle {

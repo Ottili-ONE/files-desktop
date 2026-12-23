@@ -45,7 +45,7 @@ pub enum Action {
 }
 
 /// Why something stays different. A person has to look at it.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Problem {
     /// The server cannot take this name.
     Name,

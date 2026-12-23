@@ -8,6 +8,12 @@ pub struct Store { db: Connection, records: usize }
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// Did this fail only because the disk has no room?
+pub fn out_of_room(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+    if let Some(rusqlite::Error::SqliteFailure(failure, _)) = error.downcast_ref() { return failure.code == rusqlite::ErrorCode::DiskFull; }
+    error.downcast_ref::<std::io::Error>().is_some_and(|e| crate::disk::failure(e) == ottili_files_sync::Failure::Full)
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
         let db = Connection::open(path)?;
