@@ -13,8 +13,14 @@ pub fn open_path(path: &Path) {
     let _ = Command::new("explorer").arg(path).spawn();
 }
 
-/// Open the file manager with this file or folder selected ("show in folder").
+/// Open the file manager with this file or folder selected ("show in folder"). On a thread of its own: asking the
+/// file manager can take a while, and the window must not wait for it.
 pub fn reveal(path: &Path) {
+    let path = path.to_path_buf();
+    std::thread::spawn(move || reveal_now(&path));
+}
+
+fn reveal_now(path: &Path) {
     #[cfg(target_os = "macos")]
     { if path.exists() { let _ = Command::new("open").arg("-R").arg(path).spawn(); return; } }
     #[cfg(target_os = "windows")]
@@ -24,7 +30,7 @@ pub fn reveal(path: &Path) {
         if path.exists() {
             // The file managers of Linux answer to one name for this. Without one, the folder is opened.
             let uri = format!("array:string:file://{}", crate::shell::percent_encode_path(&path.to_string_lossy()));
-            let shown = Command::new("dbus-send").args(["--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems"])
+            let shown = Command::new("dbus-send").args(["--session", "--print-reply", "--reply-timeout=5000", "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems"])
                 .arg(uri).arg("string:").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
             if shown.is_ok_and(|s| s.success()) { return; }
         }

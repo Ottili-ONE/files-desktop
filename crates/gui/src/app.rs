@@ -1338,6 +1338,43 @@ pub mod e2e {
             &format!("rows before: {before}, after: {after}"), before == after && after > 0);
     }
 
+    /// The settings that change what is on this computer, pressed as a person presses them: the backup switch of a
+    /// folder, taking it off the list, and unticking a folder of the server.
+    ///
+    /// Needs `OTTILI_E2E_BACKUP_DIR` (a folder outside the sync folder) and a server with at least one folder.
+    fn scenario_settings(app: &Rc<App>, w: &SettingsWindow, rec: &mut Rec) {
+        let dir = std::env::var("OTTILI_E2E_BACKUP_DIR").unwrap_or_default();
+        let entry = || app.settings().backups.into_iter().find(|b| b.path == Path::new(&dir));
+        let row = |w: &SettingsWindow| { let m = w.get_backups(); (0..m.row_count()).filter_map(|i| m.row_data(i)).find(|r| r.path.as_str() == dir) };
+
+        w.invoke_set_backup(dir.clone().into(), true);
+        rec.record("gui-B1", "switching a folder on adds it to the backup", "on in the settings file and in the list",
+            &format!("{:?}", entry().map(|b| (b.enabled, b.name))), entry().is_some_and(|b| b.enabled) && row(w).is_some_and(|r| r.enabled));
+        w.invoke_set_backup(dir.clone().into(), false);
+        rec.record("gui-B2", "switching it off keeps it on the list", "off, still shown",
+            &format!("{:?}", entry().map(|b| (b.enabled, b.removed))), entry().is_some_and(|b| !b.enabled && !b.removed) && row(w).is_some_and(|r| !r.enabled));
+        let id = entry().map(|b| b.id).unwrap_or_default();
+        w.invoke_remove_backup(id.into());
+        rec.record("gui-B3", "taking it off the list hides it and leaves the folder alone", "not shown, folder still there",
+            &format!("shown: {}, folder there: {}", row(w).is_some(), Path::new(&dir).is_dir()), row(w).is_none() && Path::new(&dir).is_dir());
+
+        let lines = |w: &SettingsWindow| { let m = w.get_folders(); (0..m.row_count()).filter_map(|i| m.row_data(i)).collect::<Vec<FolderRow>>() };
+        let listed = pump(app, w, 20.0, |w| !lines(w).is_empty());
+        rec.record("gui-F1", "the spaces of the server are listed", "at least one line", &format!("{}", lines(w).len()), listed);
+        let Some(space) = lines(w).into_iter().find(|l| l.expandable) else { rec.record("gui-F2", "a space with a folder", "one", "none", false); return };
+        w.invoke_expand_folder(space.id.clone());
+        let Some(folder) = lines(w).into_iter().find(|l| l.depth == 1) else { rec.record("gui-F2", "opening a space shows its folders", "a folder", "none", false); return };
+        rec.record("gui-F2", "opening a space shows its folders", "a folder, ticked", &format!("{} ticked: {}", folder.name, folder.checked), folder.checked);
+        w.invoke_toggle_folder(folder.id.clone(), false);
+        let excluded = app.settings().excluded_folders;
+        let shown = lines(w).into_iter().find(|l| l.id == folder.id).map(|l| l.checked);
+        rec.record("gui-F3", "unticking a folder is stored", "in excluded_folders, shown unticked", &format!("{excluded:?} {shown:?}"),
+            excluded.iter().any(|x| x == folder.id.as_str()) && shown == Some(false));
+        w.invoke_toggle_folder(folder.id.clone(), true);
+        let excluded = app.settings().excluded_folders;
+        rec.record("gui-F4", "ticking it again brings it back", "excluded_folders without it", &format!("{excluded:?}"), !excluded.iter().any(|x| x == folder.id.as_str()));
+    }
+
     /// One flow: a name and the function that proves it through the settings window.
     type Flow = fn(&Rc<App>, &SettingsWindow, &mut Rec);
 
@@ -1348,6 +1385,7 @@ pub mod e2e {
             ("rename", scenario_rename),
             ("old-door", scenario_old_door),
             ("remove", scenario_remove),
+            ("settings", scenario_settings),
         ]
     }
 

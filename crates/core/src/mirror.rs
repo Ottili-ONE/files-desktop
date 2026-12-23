@@ -159,6 +159,14 @@ fn start(svc: &Service) -> Result<Running, NotStarted> {
     Ok(Running { handle, news, ended, thread })
 }
 
+/// Start mirroring. First: is this still the account the backup folders were chosen for? Without an answer to
+/// that nothing starts, so nothing of them goes up unchecked.
+fn begin(svc: &mut Service, out: &Sender<Update>) -> Result<Running, NotStarted> {
+    let session = svc.api.session().map_err(NotStarted::Service)?;
+    if svc.guard_backup_account(&format!("{}/{}", session.company_id, session.subject_id)).map_err(NotStarted::Service)? { let _ = out.send(Update::BackupState); }
+    start(svc)
+}
+
 /// The backup runs on a thread of its own, so that a long upload does not hold up pausing, news or the mirror.
 struct Backup { control: Arc<Control>, thread: std::thread::JoinHandle<()> }
 
@@ -209,16 +217,12 @@ pub(crate) fn run(env: Env, commands: Receiver<Command>, out: Sender<Update>, bo
             retry_at = Instant::now() + RETRY;
             match Service::open(env) {
                 Ok(mut opened) => {
-                    // Before anything goes up: is this still the account the backup folders were chosen for?
-                    let account = opened.api.session().map(|s| format!("{}/{}", s.company_id, s.subject_id));
-                    let guarded = match &account { Ok(account) => opened.guard_backup_account(account).map(|switched| { if switched { let _ = out.send(Update::BackupState); } }), Err(_) => Ok(()) };
-                    match guarded.map(|()| start(&opened)) {
-                        Ok(Ok(one)) => { mark(&board, &opened, one.handle.clone()); running = Some(one); }
-                        Ok(Err(NotStarted::Service(Error::NotSignedIn | Error::SessionEnded))) => { TokenStore::new(env, &opened.paths).clear(); say(&out, Status::SignedOut); }
-                        Ok(Err(NotStarted::Service(e))) if e.is_transient() => say(&out, Status::Offline),
-                        Ok(Err(NotStarted::Service(e))) => { log::warn!("the folder cannot be mirrored: {e}"); say(&out, Status::Attention { detail: e.to_string() }); }
-                        Ok(Err(NotStarted::Here(status, why))) => { log::warn!("the folder cannot be mirrored: {why}"); say(&out, status); }
-                        Err(e) => { log::warn!("the folder cannot be mirrored: {e}"); say(&out, Status::Attention { detail: e.to_string() }); }
+                    match begin(&mut opened, &out) {
+                        Ok(one) => { mark(&board, &opened, one.handle.clone()); running = Some(one); }
+                        Err(NotStarted::Service(Error::NotSignedIn | Error::SessionEnded)) => { TokenStore::new(env, &opened.paths).clear(); say(&out, Status::SignedOut); }
+                        Err(NotStarted::Service(e)) if e.is_transient() => say(&out, Status::Offline),
+                        Err(NotStarted::Service(e)) => { log::warn!("the folder cannot be mirrored: {e}"); say(&out, Status::Attention { detail: e.to_string() }); }
+                        Err(NotStarted::Here(status, why)) => { log::warn!("the folder cannot be mirrored: {why}"); say(&out, status); }
                     }
                     svc = Some(opened);
                 }
