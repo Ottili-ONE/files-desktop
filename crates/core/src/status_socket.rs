@@ -107,7 +107,8 @@ fn talk(stream: UnixStream, board: &Board) -> io::Result<()> {
 fn answer(board: &Board, line: &[u8]) -> Value {
     let Ok(asked) = serde_json::from_slice::<Value>(line) else { return json!({ "error": "not json" }) };
     if asked.get("roots").is_some() {
-        return json!({ "roots": board.roots().iter().filter_map(|p| p.to_str()).collect::<Vec<_>>() });
+        let (open, copy) = board.words();
+        return json!({ "roots": board.roots().iter().filter_map(|p| p.to_str()).collect::<Vec<_>>(), "words": { "open": open, "copy": copy } });
     }
     let Some(paths) = asked.get("paths").and_then(Value::as_array) else { return json!({ "error": "unknown request" }) };
     let paths: Vec<PathBuf> = paths.iter().take(PATHS).map(|p| PathBuf::from(p.as_str().unwrap_or(""))).collect();
@@ -153,7 +154,8 @@ pub(crate) mod tests {
         assert!(serve(&at, board.clone()).is_err(), "a second one does not take it away");
 
         let mut line = BufReader::new(UnixStream::connect(&at).unwrap());
-        assert_eq!(ask(&mut line, json!({ "roots": true })), json!({ "roots": [folder] }));
+        board.say("Open".into(), "Copy".into());
+        assert_eq!(ask(&mut line, json!({ "roots": true })), json!({ "roots": [folder], "words": { "open": "Open", "copy": "Copy" } }));
         let files = ask(&mut line, json!({ "paths": [folder.join("saved.txt"), folder.join("new.txt"), "/etc/hostname", 7] }));
         assert_eq!(files, json!({ "files": [
             { "state": "synced", "url": "https://files.example/files?file=fil_1" },
@@ -164,7 +166,7 @@ pub(crate) mod tests {
         // What it cannot do it says, and the line stays usable.
         assert_eq!(ask(&mut line, json!({ "delete": "x" })), json!({ "error": "unknown request" }));
         board.clear();
-        assert_eq!(ask(&mut line, json!({ "roots": true })), json!({ "roots": [] }), "after signing out nothing is told");
+        assert_eq!(ask(&mut line, json!({ "roots": true }))["roots"], json!([]), "after signing out nothing is told");
 
         drop(server);
         assert!(!at.exists());

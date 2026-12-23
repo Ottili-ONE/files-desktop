@@ -65,6 +65,8 @@ struct Shared {
     backups: Vec<BackupPlace>,
     state_db: PathBuf,
     ignore: Vec<String>,
+    /// The two menu entries of a file manager, in the language of the app.
+    words: (String, String),
 }
 
 #[derive(Default)]
@@ -107,8 +109,13 @@ impl Board {
     /// These folders are looked after from now on. `root` is the mirrored one as the file manager knows it, and
     /// `mirror` the one that knows about its files.
     pub fn looking_after(&self, mirror: Option<Mirror>, root: PathBuf, web: String, state_db: PathBuf, backups: Vec<BackupPlace>, ignore: Vec<String>) {
-        *self.shared() = Shared { active: true, web, root, mirror, backups, state_db, ignore };
+        let words = std::mem::take(&mut self.shared().words);
+        *self.shared() = Shared { active: true, web, root, mirror, backups, state_db, ignore, words };
     }
+
+    /// The words of the menu entries: open in the web app, copy the link.
+    pub fn say(&self, open: String, copy: String) { self.shared().words = (open, copy); }
+    pub fn words(&self) -> (String, String) { self.shared().words.clone() }
 
     /// Nothing is mirrored any more.
     pub fn clear(&self) { *self.shared() = Shared::default(); }

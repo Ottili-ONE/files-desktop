@@ -189,6 +189,8 @@ fn back_up(env: Env, control: &Control, out: &Sender<Update>) {
 /// Tell the board what is looked after from now on.
 fn mark(board: &Board, svc: &Service, handle: Handle) {
     let backups = svc.settings.backups.iter().filter(|b| b.enabled).map(|b| BackupPlace { pair: format!("backup:{}", b.id), path: b.path.clone() }).collect();
+    let lang = svc.lang();
+    board.say(lang.t("marks_menu_open"), lang.t("marks_menu_copy"));
     board.looking_after(Some(handle), svc.sync_root(), svc.api.base().to_string(), svc.paths.state_db(), backups, svc.settings.ignore.clone());
 }
 

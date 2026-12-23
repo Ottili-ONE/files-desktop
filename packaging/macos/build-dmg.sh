@@ -37,7 +37,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 # Not a paid Developer ID signature: an ad-hoc one, so the app starts on Apple silicon after the Gatekeeper prompt.
-codesign --force --deep --sign - "$APP"
+codesign --force --sign - "$APP/Contents/MacOS/ottili-files"
+# The Finder marks. Not verified on a Mac yet: if they do not build, the app is packaged without them (it then
+# offers no switch for them) and the log says so.
+if ! "$ROOT/packaging/macos/build-finder.sh" "$VERSION" "$APP"; then
+  echo "WARNING: the Finder extension did not build; the app is packaged without it" >&2
+  rm -rf "$APP/Contents/PlugIns"
+fi
+# The extension is signed with its own rights above, so no --deep here: that would take them away again.
+codesign --force --sign - "$APP"
 
 STAGE="$OUT/dmg-root"; rm -rf "$STAGE"; mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"; ln -s /Applications "$STAGE/Applications"
