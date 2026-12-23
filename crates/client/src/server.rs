@@ -160,11 +160,10 @@ impl Server {
     }
 
     fn ask(&self, operation: &str, mut ask: Value) -> Result<Value, Failure> {
-        // The request itself names it: asked again in the same words it is the same request. The form is the
-        // server's: at least sixteen characters, and no colon.
+        // A new key for every request: a server that died in the middle of one keeps its key blocked for a day.
+        // That a change happens once is what its `operation_id` or `upload_key` in the body is for.
         if ask.get("key").is_some() {
-            let name = format!("ofs.{}", hex::encode(&Sha256::digest(format!("{operation} {ask}").as_bytes())[..20]));
-            ask["key"] = json!(name);
+            ask["key"] = json!(format!("ofs.{:032x}", rand::random::<u128>()));
         }
         log::debug!("ask {operation}");
         let url = format!("{}/api/do/{operation}", self.base);
