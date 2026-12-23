@@ -114,7 +114,7 @@ The marks come from the running app over a Unix socket that only your own user c
 - **No "files on demand"** (placeholders that download when opened): everything you sync is stored on the computer.
   It needs macOS File Provider or Windows Cloud Files and is not built. Use "choose folders" to save space.
 - Windows still uses the engine of version 0.2; the new engine runs on Linux and macOS. On Windows, "choose
-  folders" only covers whole spaces, and pausing and backups run on the old engine. On macOS the app builds and
+  folders" offers whole spaces only, and pausing and backups run on the old engine. On macOS the app builds and
   passes its tests on the build server; nobody has used it on a Mac yet.
 - Large files are transferred whole: only the parts that did not arrive are sent again, not only the changed ones.
 - Links (symbolic) are left alone and not mirrored. A file with several names (hard links) is mirrored once per name.

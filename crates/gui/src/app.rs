@@ -996,7 +996,8 @@ fn folder_trees(api: &Api, lang: Lang) -> Result<Vec<choose::Tree>, String> {
     let spaces = api.overview(None).map_err(|e| e.to_string())?.spaces;
     let names = service::space_folder_names(&spaces, &lang);
     spaces.into_iter().zip(names).map(|(space, name)| {
-        let mut folders = api.overview(Some(&space.id)).map_err(|e| e.to_string())?.listing.folders;
+        // The older engine of Windows leaves out whole spaces only: offer nothing finer there, it would do nothing.
+        let mut folders = if cfg!(unix) { api.overview(Some(&space.id)).map_err(|e| e.to_string())?.listing.folders } else { Vec::new() };
         if space.kind == "private" { folders.retain(|f| !(f.parent_id.is_none() && f.name == backup::BACKUP_ROOT)); }
         Ok(choose::Tree { id: space.id, name, folders })
     }).collect()
