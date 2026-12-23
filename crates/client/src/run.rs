@@ -6,8 +6,8 @@ use crate::server::Server;
 use crate::store::{Result, Store};
 use notify::{RecursiveMode, Watcher as _};
 use ottili_files_sync::name::Naming;
-use ottili_files_sync::{Answer, Command, Config, Engine, Event, Job, LocalId, Outcome, RemoteId, Status};
-use std::collections::BTreeSet;
+use ottili_files_sync::{Answer, Command, Config, Engine, Event, Job, LocalId, Outcome, RemoteId, Spot, Status};
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -34,6 +34,8 @@ pub struct Options {
     pub conflict_word: String,
     /// Spaces that are not mirrored here.
     pub excluded_spaces: Vec<String>,
+    /// What a space is called on this computer, by its id. One that is not listed keeps the server's name.
+    pub space_names: BTreeMap<String, String>,
     pub upload_limit_kbps: u32,
     pub download_limit_kbps: u32,
 }
@@ -47,6 +49,14 @@ pub struct Report {
     /// Nothing is left to do, as far as is known.
     pub idle: bool,
     pub files: usize,
+}
+
+/// What the mirror has to tell.
+#[derive(Clone, PartialEq, Debug)]
+pub enum News {
+    State(Report),
+    /// Something was done: `uploaded`, `downloaded`, `deleted-local`, `deleted-remote`, `moved`, `conflict` or `folder`.
+    Done { kind: &'static str, path: String },
 }
 
 enum Message {
@@ -80,6 +90,9 @@ pub struct Mirror {
     began: Instant,
     paused: bool,
     stages: u64,
+    /// What each job on the way will have done, if it works out.
+    doing: BTreeMap<u64, (&'static str, String)>,
+    conflict_word: String,
     _watcher: Option<notify::RecommendedWatcher>,
 }
 
@@ -117,7 +130,8 @@ impl Mirror {
         for id in wanted.difference(&skipped) { engine.handle(Event::Skip(id.clone(), true), 0); }
         for id in skipped.difference(&wanted).filter(|id| id.0.starts_with("spc_")) { engine.handle(Event::Skip(id.clone(), false), 0); }
 
-        let server = Server::new(&options.server, &options.token, &store.get("view")?.unwrap_or_default())?;
+        let mut server = Server::new(&options.server, &options.token, &store.get("view")?.unwrap_or_default())?;
+        server.space_names = options.space_names.clone();
         server.up_limit.store(u64::from(options.upload_limit_kbps) * 1024, Ordering::Relaxed);
         server.down_limit.store(u64::from(options.download_limit_kbps) * 1024, Ordering::Relaxed);
 
@@ -131,7 +145,7 @@ impl Mirror {
             }
         })?;
         let watcher = watch(&folder, messages.0.clone()).map_err(|e| log::warn!("changes are not watched, the folder is read now and then: {e}")).ok();
-        Ok(Mirror { engine, disk, server: Arc::new(server), store, disk_jobs, messages, began: Instant::now(), paused: false, stages: 0, _watcher: watcher })
+        Ok(Mirror { engine, disk, server: Arc::new(server), store, disk_jobs, messages, began: Instant::now(), paused: false, stages: 0, doing: BTreeMap::new(), conflict_word: options.conflict_word.clone(), _watcher: watcher })
     }
 
     pub fn handle(&self) -> Handle { Handle(self.messages.0.clone()) }
@@ -153,7 +167,24 @@ impl Mirror {
         std::thread::spawn(move || { let _ = done.send(Message::Done(token, work())); });
     }
 
+    fn what(&self, command: &Command) -> Option<(&'static str, String)> {
+        let path = |spot: &Spot, name: Option<&str>| spot.path.iter().map(|n| &**n).chain(name).collect::<Vec<_>>().join("/");
+        let named = |id: &RemoteId| self.engine.state().remote.get(id).map_or_else(String::new, |node| node.name.to_string());
+        Some(match command {
+            Command::MakeFolder { spot, name, .. } => ("folder", path(spot, Some(name))),
+            Command::Move { to, name, .. } => (if name.contains(&self.conflict_word) { "conflict" } else { "moved" }, path(to, Some(name))),
+            Command::Remove { spot, .. } => ("deleted-local", path(spot, None)),
+            Command::Put { spot, name, .. } => ("downloaded", path(spot, Some(name))),
+            Command::Upload { spot, .. } => ("uploaded", path(spot, None)),
+            Command::CreateFolder { name, .. } => ("folder", name.to_string()),
+            Command::MoveThere { name, .. } => ("moved", name.to_string()),
+            Command::Trash { id, .. } => ("deleted-remote", named(id)),
+            _ => return None,
+        })
+    }
+
     fn start(&mut self, Job { token, command }: Job) -> Result<()> {
+        if let Some(what) = self.what(&command) { self.doing.insert(token, what); }
         let (server, disk) = (self.server.clone(), self.disk.clone());
         match command {
             // Stored before anything else happens. If that fails, nothing else may happen.
@@ -197,7 +228,7 @@ impl Mirror {
     }
 
     /// Run until told to quit, or, with `once`, until there is nothing left to do.
-    pub fn run(&mut self, once: Option<Duration>, mut tell: impl FnMut(&Report)) -> Result<Report> {
+    pub fn run(&mut self, once: Option<Duration>, mut tell: impl FnMut(&News)) -> Result<Report> {
         let mut told = Report::default();
         let mut full_pass = Instant::now();
         let mut quiet_since: Option<Instant> = None;
@@ -211,7 +242,7 @@ impl Mirror {
             let now_view = self.server.view();
             if now_view != view { self.store.set("view", &now_view)?; view = now_view; }
             let report = self.report();
-            if report != told { tell(&report); told = report.clone(); }
+            if report != told { tell(&News::State(report.clone())); told = report.clone(); }
             if let Some(limit) = once {
                 // A moment without anything to do: the disk tells a little late.
                 let quiet = report.idle && !report.engine.reading_server && !report.engine.reading_disk;
@@ -230,7 +261,12 @@ impl Mirror {
             let mut paths = Vec::new();
             while let Some(message) = next.take() {
                 match message {
-                    Message::Done(token, outcome) => self.engine.handle(Event::Done(token, outcome), self.now()),
+                    Message::Done(token, outcome) => {
+                        if let Some((kind, path)) = self.doing.remove(&token) {
+                            if !matches!(outcome, Outcome::Failed(_)) { tell(&News::Done { kind, path }); }
+                        }
+                        self.engine.handle(Event::Done(token, outcome), self.now());
+                    }
                     Message::Noticed(more) => {
                         paths.extend(more);
                         // A program that saves tells several times in a row.

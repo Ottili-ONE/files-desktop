@@ -31,6 +31,9 @@ log = "0.4"
 sys-locale = "0.3"
 fs2 = "0.4"
 
+[target.'cfg(unix)'.dependencies]
+ottili-files-client = { path = "../client" }
+ottili-files-sync = { path = "../sync" }
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -23,7 +23,7 @@ pub fn is_valid(name: &str) -> bool {
 /// Files that belong to the system or to a program that is working. They stay where they are.
 pub fn is_ignored(name: &str) -> bool {
     let lower = name.to_lowercase();
-    lower.starts_with("~$") || lower.starts_with(".~lock.") || lower.starts_with(".ottili-files") || lower.ends_with(".part") || lower.ends_with(".crdownload")
+    lower.starts_with("~$") || lower.starts_with(".~lock.") || lower.starts_with(".ottili-files") || lower.ends_with(".part") || lower.ends_with(".crdownload") || lower.ends_with(".ottili-partial")
         || matches!(lower.as_str(), ".ds_store" | "thumbs.db" | "desktop.ini" | ".directory") || (lower.starts_with("._") && lower.len() > 2)
 }
 

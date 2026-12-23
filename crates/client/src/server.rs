@@ -30,6 +30,8 @@ pub struct Server {
     /// Bytes per second, 0 for no limit.
     pub up_limit: AtomicU64,
     pub down_limit: AtomicU64,
+    /// What spaces are called here, by id.
+    pub space_names: BTreeMap<String, String>,
 }
 
 /// Holds a stream to a number of bytes per second.
@@ -136,7 +138,7 @@ fn change(v: &Value) -> Option<Change> {
 impl Server {
     pub fn new(base: &str, token: &str, view: &str) -> Result<Server, reqwest::Error> {
         let http = Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(600)).user_agent("ottili-files-sync").build()?;
-        Ok(Server { http, base: base.trim_end_matches('/').to_string(), token: token.to_string(), view: Mutex::new(view.to_string()), signed_out: AtomicBool::new(false), up_limit: AtomicU64::new(0), down_limit: AtomicU64::new(0) })
+        Ok(Server { http, base: base.trim_end_matches('/').to_string(), token: token.to_string(), view: Mutex::new(view.to_string()), signed_out: AtomicBool::new(false), up_limit: AtomicU64::new(0), down_limit: AtomicU64::new(0), space_names: BTreeMap::new() })
     }
 
     pub fn view(&self) -> String { self.view.lock().expect("no panic in here").clone() }
@@ -176,6 +178,7 @@ impl Server {
         let mut all = Vec::new();
         for space in answer.get("spaces").and_then(Value::as_array).into_iter().flatten() {
             let (Some(id), Some(name)) = (text(space, "space_id"), text(space, "name")) else { continue };
+            let name = self.space_names.get(&id).cloned().unwrap_or(name);
             let base = name.replace(['/', '\0'], "-").trim().trim_matches('.').to_string();
             let base = if base.is_empty() { "Space".to_string() } else { base };
             let mut name = base.clone();

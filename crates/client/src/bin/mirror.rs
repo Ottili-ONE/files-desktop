@@ -13,7 +13,7 @@ fn main() {
     let options = Options {
         server, folder: folder.into(), state: state.into(), device, token: std::env::var("OTTILI_FILES_TOKEN").unwrap_or_default(),
         conflict_word: "conflict copy".into(), excluded_spaces: std::env::var("OTTILI_FILES_SKIP").map(|s| s.split(',').map(str::to_string).collect()).unwrap_or_default(),
-        upload_limit_kbps: 0, download_limit_kbps: 0,
+        space_names: Default::default(), upload_limit_kbps: 0, download_limit_kbps: 0,
     };
     let mut mirror = match Mirror::open(options) { Ok(mirror) => mirror, Err(e) => { eprintln!("{e}"); std::process::exit(1); } };
     let handle = mirror.handle();
@@ -24,7 +24,7 @@ fn main() {
     });
     let talk = std::env::var_os("TALK").is_some();
     if talk { let _ = log::set_logger(&Talk); log::set_max_level(log::LevelFilter::Debug); }
-    match mirror.run(once, |report| if talk { eprintln!("{report:?}"); }) {
+    match mirror.run(once, |news| if talk { eprintln!("{news:?}"); }) {
         Ok(report) => {
             println!("files {} problems {:?} asked {:?} idle {}", report.files, report.engine.problems, report.engine.asked, report.idle);
             if !report.idle { for line in mirror.explain() { println!("  {line}"); } }
