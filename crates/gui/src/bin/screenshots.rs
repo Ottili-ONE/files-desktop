@@ -232,7 +232,7 @@ fn main() {
         names.extend(ottili_files_core::i18n::languages().into_iter().map(|(_, n)| slint::SharedString::from(n)));
         w.set_languages(ModelRc::new(VecModel::from(names)));
         w.set_autostart(true); w.set_notifications(true);
-        w.set_marks_supported(true); w.set_marks_on(true); w.set_marks_note(lang.t("marks_note_linux").into());
+        w.set_marks_supported(true); w.set_marks_on(true); w.set_marks_note(lang.tf("marks_note_ready", &[("manager", "Nautilus")]).into());
         w.set_server("https://files.ottili.one".into());
         w.set_version(lang.tf("advanced_version", &[("version", env!("CARGO_PKG_VERSION"))]).into());
         set(&w);

@@ -116,7 +116,7 @@ fn answer(board: &Board, line: &[u8]) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::model::{Base, Kind};
     use crate::status::BackupPlace;

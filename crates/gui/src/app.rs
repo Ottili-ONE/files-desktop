@@ -3,7 +3,7 @@
 use crate::icon::{self, Badge};
 use crate::text::Shared;
 use crate::tray::{self, Cmd, Tray};
-use crate::{autostart, bump_text, install_text, notify, shell, sys, view};
+use crate::{autostart, filemanager, bump_text, install_text, notify, shell, sys, view};
 use crate::{BackupRow, DeviceRow, FolderRow, OnboardingWindow, PanelWindow, SettingsWindow, SuggestRow};
 use ottili_files_core::api::{Api, Device};
 use ottili_files_core::backup;
@@ -137,7 +137,10 @@ pub fn run(opts: Options) -> i32 {
     if !opts.background && ottili_files_core::config::settings_file_was_broken() { app.warn(&app.l().t("settings_broken")); }
 
     if !settings.onboarded { app.show_onboarding(false); } else if !app.background { app.show_panel(); }
-    if settings.onboarded { app.link_shell(&settings.effective_sync_root(app.env)); }
+    if settings.onboarded {
+        app.link_shell(&settings.effective_sync_root(app.env));
+        filemanager::refresh(app.env, &app.paths, &app.l());
+    }
 
     let timer = Timer::default();
     {
@@ -431,6 +434,7 @@ impl App {
     fn set_language(self: &Rc<Self>, code: Option<&str>) {
         self.edit(|s| s.language = code.map(str::to_string));
         self.lang.set(Lang::from_setting(code.unwrap_or("")));
+        filemanager::refresh(self.env, &self.paths, &self.l());
         self.rev.set(self.rev.get() + 1);
         let rev = self.rev.get();
         if let Some(w) = self.panel.borrow().as_ref() { bump_text!(w, rev); }
@@ -622,6 +626,7 @@ impl App {
         });
         autostart::set(self.env, on);
         self.link_shell(&root);
+        filemanager::first_run(self.env, &self.paths, &self.l());
         let _ = w.hide();
         if open { sys::open_path(&root); }
         if self.tray.borrow().is_none() { self.show_panel(); }
@@ -825,6 +830,10 @@ impl App {
         w.set_language_index(idx);
         w.set_autostart(autostart::is_on(self.env));
         w.set_notifications(s.notifications);
+        let marks = filemanager::state(&lang);
+        w.set_marks_supported(marks.supported);
+        w.set_marks_on(marks.on);
+        w.set_marks_note(marks.note.into());
         let limit = |n: u64| if n == 0 { String::new() } else { n.to_string() };
         w.set_upload_limit(limit(s.upload_limit_kbps as u64).into());
         w.set_download_limit(limit(s.download_limit_kbps as u64).into());
@@ -923,6 +932,10 @@ impl App {
             if let Some(w) = weak.upgrade() { app.fill_settings(&w); }
         } });
         w.on_quit({ let app = app.clone(); move || app.quit() });
+        w.on_marks_changed({ let (app, weak) = (app.clone(), weak.clone()); move |on| {
+            filemanager::set(app.env, &app.paths, &app.l(), on);
+            if let Some(w) = weak.upgrade() { app.fill_settings(&w); }
+        } });
         w.on_toggle_backup_keep({ let (app, weak) = (app.clone(), weak.clone()); move |id, keep| {
             app.edit(|s| { if let Some(b) = s.backups.iter_mut().find(|b| b.id == id.as_str()) { b.keep_deleted = keep; } });
             if let Some(w) = weak.upgrade() { app.fill_settings(&w); }

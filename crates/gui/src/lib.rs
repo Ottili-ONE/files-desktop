@@ -3,6 +3,7 @@ slint::include_modules!();
 
 pub mod app;
 pub mod autostart;
+pub mod filemanager;
 pub mod icon;
 pub mod notify;
 pub mod shell;

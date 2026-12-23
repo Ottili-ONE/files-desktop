@@ -43,6 +43,7 @@ webbrowser = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 auto-launch = "0.5"
 png = "0.17"
+directories = "5"
 notify-rust = { version = "4", default-features = false, features = ["z"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 
