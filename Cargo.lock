@@ -3557,7 +3557,7 @@ dependencies = [
 
 [[package]]
 name = "ottili-files-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "log",
  "ottili-files-core",
@@ -3566,7 +3566,7 @@ dependencies = [
 
 [[package]]
 name = "ottili-files-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "hex",
@@ -3584,7 +3584,7 @@ dependencies = [
 
 [[package]]
 name = "ottili-files-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3616,7 +3616,7 @@ dependencies = [
 
 [[package]]
 name = "ottili-files-gui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "auto-launch",
  "chrono",
@@ -3636,14 +3636,14 @@ dependencies = [
 
 [[package]]
 name = "ottili-files-sim"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ottili-files-sync",
 ]
 
 [[package]]
 name = "ottili-files-sync"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "unicode-normalization",

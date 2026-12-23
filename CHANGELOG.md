@@ -5,14 +5,46 @@ Notable changes to the Ottili Files desktop app, newest version first. The forma
 [semantic versioning](https://semver.org/spec/v2.0.0.html). Releases are tagged by the project
 owner; [RELEASE.md](RELEASE.md) is the checklist that gets one out the door.
 
-## Unreleased
+## [0.3.0] — 2026-12-23
+
+The desktop wave: a new window and settings, a new sync engine for Linux and macOS, status marks in the file
+manager, choosing folders and folder backup.
+
+### Added
 
 - New window, settings and first run.
-- Status marks in Nautilus, Nemo and Caja; a Finder extension for macOS (compiles; never tried in a Finder).
+- A new sync engine for Linux and macOS (stage 4). The window says what happens to each file. It needs the new
+  server side, which is **not yet on files.ottili.one** (the default server) and **not yet deployed to
+  files.staging.ottili.one** either. Sync on Linux and macOS against the current servers is therefore not verified
+  with this build.
+- Status marks in Nautilus, Nemo and Caja (Linux) and a Finder extension for macOS. Neither has been checked in a
+  real file manager: the Linux marks depend on the file manager's Python bridge, the macOS extension has never been
+  loaded into a Finder.
 - Choose which folders are on this computer.
 - Folder backup: one switch each for Desktop, Documents and Pictures, state per folder, its own thread; switched
   off when another account signs in. Backups no longer come down again into the sync folder.
 - Pause for 2, 8 or 24 hours. "Show in folder" and "open in browser" per file.
+
+### Known limits
+
+- Builds are **not signed**: Windows SmartScreen and macOS Gatekeeper will warn (on macOS: right-click, Open).
+- Windows still uses the older sync engine and has no file marks.
+- The macOS Finder extension has never been loaded in a real Finder; the Linux marks have only been tested against
+  a stand-in for the file manager.
+- The window has never been run on a real desktop by the people who built it; the screens are tested headless only.
+- No automatic update check: download the new release to update.
+- Rename is label-only (the remote backup folder keeps its old name); no files-on-demand placeholders; empty files
+  are skipped by the server.
+
+### Trying the staging server
+
+The default server is files.ottili.one. To use the test server, start the app with `--staging`. It has its own
+sign-in, its own sync folder (`Ottili Files (staging)`) and its own settings:
+
+    ottili-files-app --staging          # the window
+    ottili-files --staging login        # the command line tool, then e.g. ottili-files --staging status
+
+Staging does not have the new server side yet either, so the new sync engine has nothing to talk to there today.
 
 ## [0.2.0] — prepared 2026-12-21, tagging pending (owner's call)
 
@@ -84,5 +116,6 @@ files are skipped by the server, and Windows/macOS interfaces have had less hand
   first-run pairing through the browser (PKCE), eight languages, and the command line tool
   `ottili-files` (b7b1928).
 
-[0.2.0]: https://github.com/Ottili-ONE/files-desktop/compare/v0.1.0...HEAD
+[0.3.0]: https://github.com/Ottili-ONE/files-desktop/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/Ottili-ONE/files-desktop/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Ottili-ONE/files-desktop/releases/tag/v0.1.0
