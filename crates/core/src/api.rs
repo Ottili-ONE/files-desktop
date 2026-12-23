@@ -98,7 +98,8 @@ impl Api {
     }
 
     fn send(&self, rb: reqwest::blocking::RequestBuilder) -> Result<reqwest::blocking::Response> {
-        match rb.bearer_auth(&self.token).send() {
+        // The header the server asks of this app's own writes (as the mirror sends it).
+        match rb.header("x-requested-with", "ottili-files").bearer_auth(&self.token).send() {
             Ok(r) => self.map_status(r),
             Err(e) => Err(Error::Offline(e.without_url().to_string())),
         }

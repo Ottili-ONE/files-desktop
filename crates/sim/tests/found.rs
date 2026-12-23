@@ -264,3 +264,19 @@ fn what_is_shown_next_to_a_file_follows_what_happens_to_it() {
     for _ in 0..2_000 { story.work(0, 1); if story.look(0, "work/a") == Problem { break; } }
     assert_eq!((story.look(0, "work/a"), story.look(0, "work")), (Problem, Problem));
 }
+
+/// Without its memory, a computer finds the folders it already has again. The folder of a space once stayed
+/// "read only" for ever because it was already there, and nothing was synced any more.
+#[test]
+fn without_its_memory_a_computer_takes_up_the_folders_it_already_has() {
+    let mut story = two();
+    story.folder(0, "work");
+    let a = story.write(0, "work/a");
+    story.rest();
+    story.forget(1);
+    let fresh = story.write(1, "work/fresh");
+    story.rest();
+    assert_eq!(story.disk(1), story.server(), "nothing is doubled or left behind");
+    assert!(story.is_on_server(a) && story.is_on_server(fresh));
+    assert!(story.status(1).problems.is_empty());
+}

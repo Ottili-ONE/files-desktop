@@ -84,6 +84,12 @@ impl Story {
 
     pub fn online(&mut self, at: usize, online: bool) { self.world.computers[at].online = online; }
     pub fn crash(&mut self, at: usize) { self.world.crash(at); }
+    /// Everything the computer remembered is gone, its files are not: a reset, a folder that was moved, a folder
+    /// that an earlier version of the app filled.
+    pub fn forget(&mut self, at: usize) {
+        self.world.crash(at);
+        self.world.computers[at].stored = ottili_files_sync::State::new(Disk::root());
+    }
     pub fn tell(&mut self, at: usize, event: Event) { let now = self.world.now; self.world.computers[at].engine.as_mut().expect("it runs").handle(event, now); }
     pub fn skip(&mut self, at: usize, path: &str, skip: bool) { let id = self.there(path); self.tell(at, Event::Skip(id, skip)); }
     /// What the file manager would show next to this. The path is below the space.
