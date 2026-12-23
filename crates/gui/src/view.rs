@@ -114,7 +114,8 @@ pub fn kind_of(name: &str) -> &'static str {
 /// Where a path of the lists is on this computer. Backups name theirs in full, the mirror from its folder.
 pub fn local_of(root: &Path, path: &str) -> PathBuf {
     let p = Path::new(path);
-    if p.is_absolute() { return p.to_path_buf(); }
+    // A path with a root of its own wins over ours (on Windows one without a drive letter keeps ours).
+    if p.has_root() || p.is_absolute() { return root.join(p); }
     // Piece by piece, so that the result has this system's separator throughout: Explorer wants that.
     let mut at = root.to_path_buf();
     at.extend(path.split('/').filter(|part| !part.is_empty()));
