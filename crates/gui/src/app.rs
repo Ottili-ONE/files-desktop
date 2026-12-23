@@ -178,6 +178,12 @@ impl App {
     }
 
     fn forget_memory(&self) {
+        // The new engine keeps what would have been deleted, and nothing has to be forgotten for that.
+        #[cfg(unix)]
+        self.send(Command::KeepFiles);
+        #[cfg(unix)]
+        return;
+        #[allow(unreachable_code)]
         self.send(Command::Pause);
         if let Some(st) = &self.store { let _ = st.clear_all(); }
         self.send(Command::Reload);

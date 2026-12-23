@@ -1,0 +1,25 @@
+[package]
+name = "ottili-files-client"
+description = "Drives the sync engine with the real disk, a durable store and the server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+ottili-files-sync = { path = "../sync" }
+base64 = "0.22"
+hex = "0.4"
+libc = "0.2"
+log = "0.4"
+notify = "6"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"

@@ -73,8 +73,18 @@ impl Service {
 
     /// One full round over every folder. Stops early (returning what it has) on sign-out or no connection.
     pub fn sync_once(&self, control: &Control, confirm_deletions: bool, emit: &mut dyn FnMut(Event)) -> Result<Summary> {
+        self.sync_pairs(control, confirm_deletions, false, emit)
+    }
+
+    /// Only the backup folders. The spaces are mirrored by `ottili-files-client` where it exists.
+    pub fn back_up(&self, control: &Control, emit: &mut dyn FnMut(Event)) -> Result<Summary> {
+        self.sync_pairs(control, false, true, emit)
+    }
+
+    fn sync_pairs(&self, control: &Control, confirm_deletions: bool, backups_only: bool, emit: &mut dyn FnMut(Event)) -> Result<Summary> {
         let overview = self.api.overview(None)?;
-        let pairs = self.pairs(&overview);
+        let mut pairs = self.pairs(&overview);
+        if backups_only { pairs.retain(|pair| pair.id.starts_with("backup:")); }
         let ignore = Ignore::new(&self.settings.ignore);
         let rescue = self.paths.data_dir.join("rescued");
         let ctx = Ctx {

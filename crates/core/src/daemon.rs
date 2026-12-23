@@ -21,6 +21,8 @@ pub enum Command {
     Resume,
     /// The person agreed to carry out deletions that were held back.
     ConfirmDeletions,
+    /// The person wants to keep what would have been deleted.
+    KeepFiles,
     /// Settings or sign-in changed on disk: start over with them.
     Reload,
     Quit,
@@ -78,12 +80,18 @@ impl InstanceLock {
 pub fn spawn(env: Env) -> Handle {
     let (tx, rx) = channel::<Command>();
     let (utx, urx) = channel::<Update>();
-    let join = std::thread::Builder::new().name("ottili-sync".into()).spawn(move || run(env, rx, utx)).expect("thread");
+    let join = std::thread::Builder::new().name("ottili-sync".into()).spawn(move || {
+        #[cfg(unix)]
+        crate::mirror::run(env, rx, utx);
+        #[cfg(not(unix))]
+        run(env, rx, utx);
+    }).expect("thread");
     Handle { tx, updates: urx, join: Some(join) }
 }
 
-fn say(u: &Sender<Update>, s: Status) { let _ = u.send(Update::Status(s)); }
+pub(crate) fn say(u: &Sender<Update>, s: Status) { let _ = u.send(Update::Status(s)); }
 
+#[cfg_attr(unix, allow(dead_code))]
 fn run(env: Env, cmds: Receiver<Command>, out: Sender<Update>) {
     let control = Arc::new(Control::new());
     let dirty = Arc::new(AtomicI64::new(0)); // unix millis of the last local change we have not synced yet
@@ -118,6 +126,7 @@ fn run(env: Env, cmds: Receiver<Command>, out: Sender<Update>) {
             Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => break,
             Ok(Command::SyncNow) => { force = true; backoff = 0; }
             Ok(Command::ConfirmDeletions) => { force = true; confirm = true; }
+            Ok(Command::KeepFiles) => { force = true; }
             Ok(Command::Pause) => { set_paused(&mut svc, true); say(&out, Status::Paused); continue; }
             Ok(Command::Resume) => { set_paused(&mut svc, false); force = true; }
             Ok(Command::Reload) => { svc = None; watch_key.clear(); continue; }
@@ -224,19 +233,23 @@ fn run(env: Env, cmds: Receiver<Command>, out: Sender<Update>) {
 }
 
 /// The change-feed cursor stored with the last round (0 = never synced).
+#[cfg_attr(unix, allow(dead_code))]
 fn stored_head(store: &crate::store::Store) -> u64 {
     store.kv_get("change_head").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0)
 }
 
 /// Remember when a backup folder last really moved something. Only a round that changed files
 /// counts, so an idle check does not make an old backup look fresh. Returns whether to announce.
+#[cfg_attr(unix, allow(dead_code))]
 fn note_backup(store: &crate::store::Store, pair: &str, report: &crate::engine::Report, at: i64) -> bool {
     if report.changed() == 0 { return false; }
     store.kv_set(&format!("backup_last:{pair}"), &at.to_string()).is_ok()
 }
 
+#[cfg_attr(unix, allow(dead_code))]
 fn now_millis() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0) }
 
+#[cfg_attr(unix, allow(dead_code))]
 fn set_paused(svc: &mut Option<Service>, paused: bool) {
     if let Some(s) = svc.as_mut() {
         // The loop's copy can be seconds old (the poller waits between rounds): reload before
@@ -248,12 +261,14 @@ fn set_paused(svc: &mut Option<Service>, paused: bool) {
     }
 }
 
+#[cfg_attr(unix, allow(dead_code))]
 fn watch_key_of(s: &Service) -> String {
     let mut k = s.sync_root().to_string_lossy().to_string();
     for b in s.settings.backups.iter().filter(|b| b.enabled) { k.push('|'); k.push_str(&b.path.to_string_lossy()); }
     k
 }
 
+#[cfg_attr(unix, allow(dead_code))]
 fn make_watcher(s: &Service, dirty: Arc<AtomicI64>) -> Option<notify::RecommendedWatcher> {
     let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(ev) = res {

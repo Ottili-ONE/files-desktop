@@ -45,9 +45,11 @@ The CI runs this on Windows, macOS and Linux, so what you see is what ships.
 
 ## What it does
 
-- Two-way sync of one folder with the spaces you choose; conflicts keep both versions (a "conflicted copy").
-- Safety: a large batch of deletions is held until you confirm; deletions go to the system trash; downloads are
-  written to a temporary file first.
+- Two-way sync of one folder with the spaces you choose; conflicts keep both versions (a "conflict copy").
+- Safety: a large batch of deletions or replacements is held until you confirm; a file is never shown half written;
+  what is replaced or removed is kept for a day in `.ottili-files/removed` inside the folder. On Windows deletions
+  go to the system trash.
+- A folder that holds the files of one account is not taken over by another one.
 - Backup of whole computer folders into `Computer backups/<this computer>/` in your private space. Backups only
   upload; you can choose to keep files in the backup after you delete them here. The settings show when each
   folder last backed up, and a desktop notification says when a backup finished.
@@ -70,10 +72,30 @@ The CI runs this on Windows, macOS and Linux, so what you see is what ships.
 - Renaming this computer does not move its backup folder: backups stay under `Computer backups/<old name>/` on the
   server until that folder is created again under the new name.
 - No on-demand placeholders ("files on demand"): everything you sync is stored on the computer.
-- Empty files cannot be stored by the server yet and are skipped.
+- Windows still uses the engine of version 0.2; the new engine runs on Linux and macOS. The macOS build has not
+  been run yet.
+- Large files are transferred whole: only the parts that did not arrive are sent again, not only the changed ones.
+- Links (symbolic) are left alone and not mirrored. A file with several names (hard links) is mirrored once per name.
 - Windows and macOS builds are checked by automated builds and tests, but the interface has had less hands-on
   testing there than on Linux. Please report what you see.
 - Not signed or notarised.
+
+## How syncing works
+
+The engine (`crates/sync`) keeps three trees: what the server has, what the disk has and what both agreed on last.
+Every decision follows from comparing them; there is no list of pending jobs that a crash could leave wrong. It does
+no input or output itself, so `crates/sim` runs it against a model disk and server with crashes and a bad network
+(`cargo run --release -p ottili-files-sim -- 0 1000000`), and `crates/client` connects it to the real disk, a SQLite
+store and the server. Every mistake the simulator found is a test in `crates/sim/tests/found.rs`.
+
+## Click test on a Mac (not yet run by anyone)
+
+1. `cargo build --release -p ottili-files-gui`, start `target/release/ottili-files-app` and sign in.
+2. Create a file in the folder; it appears in Ottili Files on the web within a few seconds. Change it on the web; the
+   change arrives in the folder.
+3. Turn off Wi-Fi, change the file on the Mac and on the web, turn Wi-Fi on again: both versions are there, one as
+   "conflict copy".
+4. Delete more than 50 files at once: the app asks before anything is deleted on the server.
 
 ## Build
 

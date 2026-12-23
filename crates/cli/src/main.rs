@@ -136,6 +136,23 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
             for a in svc.store.recent(8).unwrap_or_default() { out!("  {}  {}  {}", fmt::ago(&lang, a.at, now_secs()), a.kind, a.path); }
             Ok(())
         }
+        #[cfg(unix)]
+        ["sync"] => {
+            let svc = open(env, &lang)?;
+            let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+            let report = ottili_files_core::mirror::sync_once(&svc, |kind, path| { *counts.entry(kind.to_string()).or_default() += 1; out!("  ✓ {kind} {path}"); }).map_err(&fail)?;
+            let count = |kinds: &[&str]| kinds.iter().filter_map(|k| counts.get(*k)).sum::<usize>().to_string();
+            let held = report.engine.asked.map_or(0, |asked| asked.trash + asked.remove + asked.overwrite);
+            if held > 0 { out!("{}", lang.tf("status_held", &[("count", &held.to_string())])); }
+            out!("{}", lang.tf("cli_sync_done", &[("up", &count(&["uploaded"])), ("down", &count(&["downloaded"])), ("del", &count(&["deleted-local", "deleted-remote"])), ("conflicts", &count(&["conflict"])), ("failed", &report.engine.problems.len().to_string())]));
+            let failed = match svc.back_up(&Control::new(), &mut |e| if let Event::Item { kind, path, ok, .. } = e { out!("  {} {kind} {path}", if ok { "✓" } else { "✗" }); }) {
+                Ok(sum) => sum.report.failed + sum.errors.len(),
+                Err(e) => { fail(e); return Err(()); }
+            };
+            svc.store.kv_set("last_sync", &now_secs().to_string()).ok();
+            if report.signed_out || failed > 0 || !report.engine.problems.is_empty() { Err(()) } else { Ok(()) }
+        }
+        #[cfg(not(unix))]
         ["sync"] => {
             let svc = open(env, &lang)?;
             let control = Control::new();
