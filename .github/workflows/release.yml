@@ -89,7 +89,8 @@ jobs:
           }
           $version = "${{ inputs.tag }}".TrimStart('v')
           makensis "/DVERSION=$version" "/DVERSION4=$version.0" packaging\windows\installer.nsi
-          Move-Item "OttiliFiles-Setup-$version-x64.exe" "$env:RUNNER_TEMP\dist\"
+          # OutFile in the script is relative to the script's folder, so the installer is written there.
+          Move-Item "packaging\windows\OttiliFiles-Setup-$version-x64.exe" "$env:RUNNER_TEMP\dist\"
       - name: Attach to the release
         if: ${{ inputs.upload }}
         run: gh release upload "${{ inputs.tag }}" --repo "$env:GITHUB_REPOSITORY" "$env:RUNNER_TEMP\dist\*" --clobber
