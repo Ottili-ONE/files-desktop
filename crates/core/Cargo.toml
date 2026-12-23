@@ -32,6 +32,7 @@ sys-locale = "0.3"
 fs2 = "0.4"
 
 [target.'cfg(unix)'.dependencies]
+libc = "0.2"
 ottili-files-client = { path = "../client" }
 ottili-files-sync = { path = "../sync" }
 [target.'cfg(target_os = "windows")'.dependencies]

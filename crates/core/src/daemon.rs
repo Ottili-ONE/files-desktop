@@ -84,6 +84,9 @@ pub struct Handle {
     pub board: Arc<Board>,
     pub updates: Receiver<Update>,
     join: Option<std::thread::JoinHandle<()>>,
+    /// Answers the file manager for as long as the worker runs.
+    #[cfg(unix)]
+    _marks: Option<crate::status_socket::Server>,
 }
 
 impl Handle {
@@ -118,7 +121,12 @@ pub fn spawn(env: Env) -> Handle {
         #[cfg(not(unix))]
         run(env, rx, utx);
     }).expect("thread");
-    Handle { tx, board, updates: urx, join: Some(join) }
+    #[cfg(unix)]
+    let server = Paths::for_env(env).ok().and_then(|paths| {
+        let at = crate::status_socket::socket_path(env, &paths);
+        crate::status_socket::serve(&at, board.clone()).map_err(|e| log::warn!("no status marks in the file manager: {e}")).ok()
+    });
+    Handle { tx, board, updates: urx, join: Some(join), #[cfg(unix)] _marks: server }
 }
 
 pub(crate) fn say(u: &Sender<Update>, s: Status) { let _ = u.send(Update::Status(s)); }

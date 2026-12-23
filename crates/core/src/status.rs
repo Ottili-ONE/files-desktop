@@ -52,6 +52,8 @@ pub struct BackupPlace {
 
 #[derive(Default)]
 struct Shared {
+    /// Somebody is signed in and the folders are looked after.
+    active: bool,
     web: String,
     root: PathBuf,
     #[cfg(unix)]
@@ -91,18 +93,18 @@ impl Board {
     /// The folders that have marks: the mirrored one first, then the ones that are backed up.
     pub fn roots(&self) -> Vec<PathBuf> {
         let shared = self.shared();
-        #[cfg(unix)]
-        if shared.mirror.is_none() { return vec![]; }
+        if !shared.active { return vec![]; }
         let mut all = vec![];
         if !shared.root.as_os_str().is_empty() { all.push(shared.root.clone()); }
         all.extend(shared.backups.iter().map(|b| b.path.clone()));
         all
     }
 
-    /// The mirror runs. `root` is its folder as the file manager knows it.
+    /// These folders are looked after from now on. `root` is the mirrored one as the file manager knows it, and
+    /// `mirror` the one that knows about its files.
     #[cfg(unix)]
-    pub fn mirroring(&self, mirror: ottili_files_client::run::Handle, root: PathBuf, web: String, state_db: PathBuf, backups: Vec<BackupPlace>, ignore: Vec<String>) {
-        *self.shared() = Shared { web, root, mirror: Some(mirror), backups, state_db, ignore };
+    pub fn looking_after(&self, mirror: Option<ottili_files_client::run::Handle>, root: PathBuf, web: String, state_db: PathBuf, backups: Vec<BackupPlace>, ignore: Vec<String>) {
+        *self.shared() = Shared { active: true, web, root, mirror, backups, state_db, ignore };
     }
 
     /// Nothing is mirrored any more.
@@ -115,18 +117,18 @@ impl Board {
     pub fn lookup(&self, paths: &[PathBuf]) -> Vec<Info> {
         use ottili_files_client::run::PathState;
         // Nothing is held while the mirror is asked.
-        let (web, root, mirror, backups, state_db, ignore) = {
+        let (active, web, root, mirror, backups, state_db, ignore) = {
             let s = self.shared();
-            (s.web.clone(), s.root.clone(), s.mirror.clone(), s.backups.clone(), s.state_db.clone(), s.ignore.clone())
+            (s.active, s.web.clone(), s.root.clone(), s.mirror.clone(), s.backups.clone(), s.state_db.clone(), s.ignore.clone())
         };
         let mut all = vec![NOTHING; paths.len()];
-        let Some(mirror) = mirror else { return all };
+        if !active { return all; }
 
         let real = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         let mirrored: Vec<(usize, PathBuf)> = paths.iter().enumerate()
             .filter_map(|(i, p)| below(p, &root).or_else(|| below(p, &real)).map(|rest| (i, rest)))
             .collect();
-        if !mirrored.is_empty() {
+        if let Some(mirror) = mirror.filter(|_| !mirrored.is_empty()) {
             let asked = mirrored.iter().map(|(_, rest)| rest.clone()).collect();
             if let Some(found) = mirror.look_up(asked, Duration::from_secs(2)) {
                 for ((i, _), looked) in mirrored.iter().zip(found) {
@@ -211,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn without_a_mirror_nothing_is_said_about_any_file() {
+    fn while_nobody_is_signed_in_nothing_is_said_about_any_file() {
         let board = Board::new();
         assert_eq!(board.lookup(&[PathBuf::from("/etc/hostname")]), vec![NOTHING]);
         assert!(board.roots().is_empty());

@@ -20,4 +20,6 @@ pub mod scan;
 pub mod secrets;
 pub mod service;
 pub mod status;
+#[cfg(unix)]
+pub mod status_socket;
 pub mod store;

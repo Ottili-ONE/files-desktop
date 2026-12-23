@@ -189,7 +189,7 @@ fn back_up(env: Env, control: &Control, out: &Sender<Update>) {
 /// Tell the board what is looked after from now on.
 fn mark(board: &Board, svc: &Service, handle: Handle) {
     let backups = svc.settings.backups.iter().filter(|b| b.enabled).map(|b| BackupPlace { pair: format!("backup:{}", b.id), path: b.path.clone() }).collect();
-    board.mirroring(handle, svc.sync_root(), svc.api.base().to_string(), svc.paths.state_db(), backups, svc.settings.ignore.clone());
+    board.looking_after(Some(handle), svc.sync_root(), svc.api.base().to_string(), svc.paths.state_db(), backups, svc.settings.ignore.clone());
 }
 
 pub(crate) fn run(env: Env, commands: Receiver<Command>, out: Sender<Update>, board: Arc<Board>) {

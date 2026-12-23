@@ -429,12 +429,38 @@ impl Engine {
         let busy = self.running.values().filter(|one| one.lane.is_some()).any(|one| one.nodes.iter().any(touches))
             || self.lanes.values().flatten().any(touches)
             || self.staged.iter().any(|one| touches(&Node::There(one.0.clone())))
-            || self.settling.keys().any(touches);
+            || self.settling.keys().any(touches)
+            // Held back after it did not get through, to be tried again.
+            || self.holds.keys().any(touches);
         if busy { return looked(PathState::Pending); }
+        if folder { if let Some(state) = self.first_unsettled_below(at) { return looked(state); } }
         match there {
             Some(id) if self.look().step(&Node::There(id.clone())) == Step::Rest => looked(PathState::Synced),
             _ => looked(PathState::Pending),
         }
+    }
+
+    /// Is something in this folder not in agreement? The lists of what is to do are only as new as the last plan,
+    /// so the folder is also looked through. Not for ever: of a very large one the lists have to do.
+    fn first_unsettled_below(&self, folder: LocalId) -> Option<PathState> {
+        const LOOKS: usize = 5_000;
+        let look = self.look();
+        let mut todo = vec![folder];
+        let mut looks = 0;
+        while let Some(dir) = todo.pop() {
+            for (_, child) in self.state.local.children(dir) {
+                looks += 1;
+                if looks > LOOKS { return None; }
+                let Some(there) = self.state.agreed.of_local(child) else { return Some(PathState::Pending) };
+                match look.step(&Node::There(there.clone())) {
+                    Step::Rest => {}
+                    Step::Stuck(_) => return Some(PathState::Problem),
+                    _ => return Some(PathState::Pending),
+                }
+                if self.state.local.is_folder(child) { todo.push(child); }
+            }
+        }
+        None
     }
 
     /// The way to a node as a person knows it: where it is on this disk, or where the server has it.

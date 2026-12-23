@@ -4,7 +4,7 @@
 use crate::disk::Disk;
 use crate::server::SPACE;
 use crate::world::{digest, Computer, Mode, Plan, World};
-use ottili_files_sync::{Command, Config, Content, Event, Kind, RemoteId, Status};
+use ottili_files_sync::{Command, Config, Content, Event, Kind, PathState, RemoteId, Status};
 use std::collections::BTreeSet;
 
 pub struct Story { world: World, contents: u64 }
@@ -86,6 +86,11 @@ impl Story {
     pub fn crash(&mut self, at: usize) { self.world.crash(at); }
     pub fn tell(&mut self, at: usize, event: Event) { let now = self.world.now; self.world.computers[at].engine.as_mut().expect("it runs").handle(event, now); }
     pub fn skip(&mut self, at: usize, path: &str, skip: bool) { let id = self.there(path); self.tell(at, Event::Skip(id, skip)); }
+    /// What the file manager would show next to this. The path is below the space.
+    pub fn look(&self, at: usize, path: &str) -> PathState {
+        let names: Vec<&str> = std::iter::once("Files").chain(path.split('/').filter(|part| !part.is_empty())).collect();
+        self.world.computers[at].engine.as_ref().expect("it runs").look_up(&names).state
+    }
     pub fn status(&self, at: usize) -> Status { self.world.computers[at].engine.as_ref().expect("it runs").status() }
 
     /// So many small steps of one computer.
