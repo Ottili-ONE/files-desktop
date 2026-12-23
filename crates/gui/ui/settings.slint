@@ -1,0 +1,416 @@
+// Settings: five places in a side bar, each a column of cards.
+import { Palette } from "std-widgets.slint";
+import { Tr, Theme, Icons } from "theme.slint";
+import { Label, Muted, Title, SectionTitle, Divider, Button, IconButton, Icon, Badge, Bubble, Card, Switch, Checkbox, TextField, FileIcon, Scroll, Menu, MenuItem } from "widgets.slint";
+
+export struct DeviceRow { id: string, name: string, os: string, seen: string, current: bool, desktop: bool }
+// A folder that can be saved. `id` is empty for one that never was. `tone`: ok | busy | off | problem.
+export struct BackupRow { id: string, name: string, path: string, icon: string, enabled: bool, keep_deleted: bool, state: string, tone: string, custom: bool }
+// A space or a folder of it, in the list of what this computer has.
+export struct FolderRow { id: string, name: string, depth: int, checked: bool, expandable: bool, expanded: bool }
+
+component NavItem inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> active;
+    callback clicked();
+    height: 34px;
+    border-radius: Theme.radius;
+    background: root.active ? Theme.bg : area.has-hover ? Theme.bg-muted : transparent;
+    border-width: root.active ? 1px : 0px;
+    border-color: Theme.border;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 10px;
+        spacing: 10px;
+        VerticalLayout { alignment: center; Icon { d: root.icon; size: 17px; tint: root.active ? Theme.accent : Theme.text-muted; } }
+        Label { text: root.text; font-weight: root.active ? 600 : 500; color: root.active ? Theme.text : Theme.text-secondary; }
+    }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// A line of a card: a sign, what it is, and what can be done with it.
+component Row inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> detail;
+    in property <color> detail-color: Theme.text-muted;
+    in property <bool> ruled;
+    min-height: 56px;
+    if root.ruled: Rectangle { x: 16px; y: 0; width: parent.width - 32px; height: 1px; background: Theme.border; }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        spacing: 12px;
+        if root.icon != "": VerticalLayout { alignment: center; Bubble { size: 34px; icon: root.icon; } }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text { text: root.title; font-size: 13.5px; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+            if root.detail != "": Text { text: root.detail; font-size: 12.5px; color: root.detail-color; wrap: word-wrap; }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 6px;
+            horizontal-stretch: 0;
+            VerticalLayout { alignment: center; HorizontalLayout { spacing: 6px; @children } }
+        }
+    }
+}
+
+component Page inherits VerticalLayout {
+    in property <string> title;
+    in property <string> lead;
+    padding-left: 28px;
+    padding-right: 28px;
+    padding-top: 24px;
+    padding-bottom: 28px;
+    spacing: 14px;
+    VerticalLayout {
+        spacing: 4px;
+        Title { text: root.title; }
+        if root.lead != "": Muted { text: root.lead; font-size: 13px; }
+    }
+    @children
+}
+
+export component SettingsWindow inherits Window {
+    init => { Palette.color-scheme = ColorScheme.light; }
+    title: Tr.t("settings_title");
+    icon: root.mark;
+    preferred-width: 800px;
+    preferred-height: 620px;
+    min-width: 720px;
+    min-height: 520px;
+    background: Theme.bg;
+
+    in property <image> mark;
+    in-out property <int> tab: 0;       // 0 account, 1 sync, 2 backup, 3 general, 4 advanced
+    in property <bool> staging;
+    in property <bool> signed_in;
+
+    // account
+    in property <string> account_line;
+    in property <[DeviceRow]> devices;
+    in property <bool> rename_supported;   // the server's door knows how to rename computers
+    in-out property <string> renaming_id;  // the computer being renamed right now, "" for none
+    in-out property <string> rename_text;  // the new name being typed
+    in-out property <string> removing_id;  // the computer whose removal waits for a yes, "" for none
+    // sync
+    in-out property <string> sync_folder;
+    in property <[FolderRow]> folders;
+    in property <string> folders_note;     // loading, or why the list is not there
+    // backup
+    in property <[BackupRow]> backups;
+    in property <string> backup_where;
+    // general
+    in property <[string]> languages;
+    in-out property <int> language_index;
+    in-out property <bool> language_open;
+    in-out property <bool> autostart;
+    in-out property <bool> notifications;
+    in-out property <string> upload_limit;
+    in-out property <string> download_limit;
+    in-out property <string> max_file;
+    in property <bool> marks_supported;    // the file manager can show marks here
+    in property <bool> marks_on;
+    in property <string> marks_note;
+    // advanced
+    in property <string> server;
+    in property <string> version;
+    in-out property <string> ignore_text;
+
+    callback sign_out();
+    callback sign_in();
+    callback remove_start(string);     // show the confirm line on that computer
+    callback remove_confirm(string);   // the yes: the computer leaves the account
+    callback remove_cancel();
+    callback rename_start(string);
+    callback rename_commit();
+    callback rename_cancel();
+    callback open_sync_folder();
+    callback move_folder();
+    callback toggle_folder(string, bool);
+    callback expand_folder(string);
+    callback add_backup();
+    callback set_backup(string, bool);   // the folder on this computer, on or off
+    callback remove_backup(string);
+    callback toggle_backup_keep(string, bool);
+    callback language_changed(int);
+    callback autostart_changed(bool);
+    callback notifications_changed(bool);
+    callback marks_changed(bool);
+    callback limits_changed();
+    callback ignore_changed(string);
+    callback open_log();
+    callback open_data();
+    callback reset_memory();
+    callback quit();
+
+    HorizontalLayout {
+        // ------------------------------------------------------------ side bar
+        Rectangle {
+            width: 196px;
+            background: Theme.bg-subtle;
+            Rectangle { x: parent.width - 1px; width: 1px; background: Theme.border; }
+            VerticalLayout {
+                padding: 12px;
+                spacing: 3px;
+                HorizontalLayout {
+                    padding-left: 8px; padding-top: 6px; padding-bottom: 14px; spacing: 9px;
+                    Image { source: root.mark; width: 22px; height: 22px; }
+                    Label { text: Tr.t("settings_title"); font-size: 14px; font-weight: 700; }
+                }
+                NavItem { text: Tr.t("tab_account"); icon: Icons.user; active: root.tab == 0; clicked => { root.tab = 0; } }
+                NavItem { text: Tr.t("tab_sync"); icon: Icons.sync; active: root.tab == 1; clicked => { root.tab = 1; } }
+                NavItem { text: Tr.t("tab_backup"); icon: Icons.shield; active: root.tab == 2; clicked => { root.tab = 2; } }
+                NavItem { text: Tr.t("tab_general"); icon: Icons.settings; active: root.tab == 3; clicked => { root.tab = 3; } }
+                NavItem { text: Tr.t("tab_advanced"); icon: Icons.wrench; active: root.tab == 4; clicked => { root.tab = 4; } }
+                Rectangle { vertical-stretch: 1; }
+                Button { kind: "ghost"; small: true; icon: Icons.power; text: Tr.t("action_quit_short"); clicked => { root.quit(); } }
+                HorizontalLayout { padding-left: 9px; padding-top: 4px; Muted { text: root.version; font-size: 11.5px; } }
+            }
+        }
+
+        Scroll {
+            horizontal-stretch: 1;
+
+            // -------------------------------------------------------- account
+            if root.tab == 0: Page {
+                title: Tr.t("tab_account");
+                Card {
+                    Row {
+                        icon: Icons.user;
+                        title: root.account_line;
+                        detail: root.signed_in ? Tr.t("account_sign_out_hint") : Tr.t("err_session_ended");
+                        if root.signed_in: Button { text: Tr.t("account_sign_out"); clicked => { root.sign_out(); } }
+                        if !root.signed_in: Button { kind: "primary"; text: Tr.t("action_sign_in"); clicked => { root.sign_in(); } }
+                    }
+                }
+                if root.devices.length > 0: SectionTitle { text: Tr.t("account_devices"); }
+                if root.devices.length > 0: Card {
+                    for d[i] in root.devices: VerticalLayout {
+                        Rectangle {
+                            height: i == 0 ? 0px : 1px;
+                            Rectangle { x: 16px; width: parent.width - 32px; background: Theme.border; }
+                        }
+                        if d.id != root.renaming_id: Row {
+                            icon: d.desktop ? Icons.monitor : Icons.laptop;
+                            title: d.name;
+                            detail: d.current ? Tr.t("account_this_device") + " · " + d.os : d.os + " · " + d.seen;
+                            if d.id != root.removing_id && root.rename_supported: Button { kind: "ghost"; small: true; text: Tr.t("account_rename_device"); clicked => { root.rename_start(d.id); } }
+                            if !d.current && d.id != root.removing_id: Button { kind: "danger"; small: true; text: Tr.t("account_remove_device"); clicked => { root.remove_start(d.id); } }
+                        }
+                        // While a computer is being renamed, its name gives way to the line being typed.
+                        if d.id == root.renaming_id: HorizontalLayout {
+                            padding: 12px; padding-left: 16px; padding-right: 16px; spacing: 8px;
+                            TextField { text <=> root.rename_text; }
+                            Button { kind: "primary"; text: Tr.t("account_rename_save"); clicked => { root.rename_commit(); } }
+                            Button { text: Tr.t("account_rename_cancel"); clicked => { root.rename_cancel(); } }
+                        }
+                        // Removing is for real: while it waits for the yes, the row says what it means.
+                        if d.id == root.removing_id: HorizontalLayout {
+                            padding-left: 62px; padding-right: 16px; padding-bottom: 12px; spacing: 8px;
+                            Muted { text: Tr.t("account_remove_hint"); color: Theme.text; horizontal-stretch: 1; vertical-alignment: center; }
+                            VerticalLayout { alignment: center; Button { kind: "danger"; small: true; text: Tr.t("account_remove_confirm"); clicked => { root.remove_confirm(d.id); } } }
+                            VerticalLayout { alignment: center; Button { small: true; text: Tr.t("account_remove_cancel"); clicked => { root.remove_cancel(); } } }
+                        }
+                    }
+                }
+            }
+
+            // -------------------------------------------------------- sync
+            if root.tab == 1: Page {
+                title: Tr.t("tab_sync");
+                lead: Tr.t("sync_lead");
+                Card {
+                    Row {
+                        icon: Icons.folder;
+                        title: Tr.t("sync_folder");
+                        detail: root.sync_folder;
+                        Button { text: Tr.t("action_open_folder_short"); clicked => { root.open_sync_folder(); } }
+                        Button { kind: "ghost"; text: Tr.t("sync_move_folder"); clicked => { root.move_folder(); } }
+                    }
+                }
+                SectionTitle { text: Tr.t("sync_choose"); }
+                Card {
+                    VerticalLayout {
+                        padding: 6px;
+                        if root.folders-note != "": HorizontalLayout { padding: 10px; Muted { text: root.folders_note; } }
+                        for f in root.folders: Rectangle {
+                            height: 34px;
+                            border-radius: Theme.radius-sm;
+                            background: line.has-hover ? Theme.bg-subtle : transparent;
+                            line := TouchArea {
+                                clicked => { root.toggle_folder(f.id, !f.checked); }
+                                HorizontalLayout {
+                                    padding-left: 6px + f.depth * 22px;
+                                    padding-right: 8px;
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        width: 24px;
+                                        if f.expandable: IconButton { size: 24px; icon: f.expanded ? Icons.chevron-down : Icons.chevron-right; label: f.name; clicked => { root.expand_folder(f.id); } }
+                                    }
+                                    VerticalLayout { alignment: center; Checkbox { checked: f.checked; label: f.name; toggled(v) => { root.toggle_folder(f.id, v); } } }
+                                    VerticalLayout { alignment: center; FileIcon { kind: "folder"; size: 20px; } }
+                                    Label { text: f.name; font-weight: f.depth == 0 ? 600 : 400; color: f.checked ? Theme.text : Theme.text-muted; horizontal-stretch: 1; }
+                                }
+                            }
+                        }
+                    }
+                }
+                Muted { text: Tr.t("sync_choose_note"); }
+            }
+
+            // -------------------------------------------------------- backup
+            if root.tab == 2: Page {
+                title: Tr.t("backup_settings_title");
+                lead: Tr.t("backup_lead");
+                Card {
+                    for b[i] in root.backups: VerticalLayout {
+                        Row {
+                            ruled: i > 0;
+                            icon: b.icon == "desktop" ? Icons.monitor : b.icon == "documents" ? Icons.document : b.icon == "pictures" ? Icons.image : Icons.folder;
+                            title: b.name;
+                            detail: b.path;
+                            if b.custom: Button { kind: "ghost"; small: true; text: Tr.t("backup_remove"); clicked => { root.remove_backup(b.id); } }
+                            VerticalLayout { alignment: center; Switch { checked: b.enabled; label: b.name; toggled => { root.set_backup(b.path, self.checked); } } }
+                        }
+                        if b.state != "": HorizontalLayout {
+                            padding-left: 62px; padding-right: 16px; padding-bottom: 6px; spacing: 6px;
+                            Text { text: b.state; font-size: 12.5px; wrap: word-wrap; horizontal-stretch: 1;
+                                color: b.tone == "ok" ? Theme.success : b.tone == "busy" ? Theme.accent-text : b.tone == "problem" ? Theme.danger : Theme.text-muted; }
+                        }
+                        if b.enabled: HorizontalLayout {
+                            padding-left: 62px; padding-right: 16px; padding-bottom: 12px; spacing: 8px;
+                            alignment: start;
+                            VerticalLayout { alignment: center; Checkbox { checked: b.keep_deleted; label: Tr.t("backup_keep_deleted"); toggled(v) => { root.toggle_backup_keep(b.id, v); } } }
+                            Muted { text: Tr.t("backup_keep_deleted"); vertical-alignment: center; }
+                        }
+                    }
+                }
+                HorizontalLayout { alignment: start; Button { icon: Icons.plus; text: Tr.t("backup_add"); clicked => { root.add_backup(); } } }
+                Rectangle {
+                    background: Theme.accent-soft;
+                    border-radius: Theme.radius-lg;
+                    HorizontalLayout {
+                        padding: 14px;
+                        spacing: 12px;
+                        VerticalLayout { alignment: start; Icon { d: Icons.info; tint: Theme.accent; size: 18px; } }
+                        VerticalLayout {
+                            spacing: 6px;
+                            Muted { text: Tr.t("backup_does"); color: Theme.text; }
+                            Muted { text: Tr.t("backup_does_not"); color: Theme.text; }
+                            Muted { text: root.backup_where; color: Theme.text-secondary; }
+                        }
+                    }
+                }
+            }
+
+            // -------------------------------------------------------- general
+            if root.tab == 3: Page {
+                title: Tr.t("tab_general");
+                Card {
+                    Row {
+                        title: Tr.t("general_autostart");
+                        Switch { checked <=> root.autostart; label: Tr.t("general_autostart"); toggled => { root.autostart_changed(self.checked); } }
+                    }
+                    Row {
+                        ruled: true;
+                        title: Tr.t("general_notifications");
+                        detail: Tr.t("general_notifications_hint");
+                        Switch { checked <=> root.notifications; label: Tr.t("general_notifications"); toggled => { root.notifications_changed(self.checked); } }
+                    }
+                    Row {
+                        ruled: true;
+                        title: Tr.t("general_language");
+                        Button {
+                            text: root.language_index < root.languages.length ? root.languages[root.language_index] : "";
+                            icon: Icons.chevron-down;
+                            trailing: true;
+                            clicked => { root.language_open = !root.language_open; }
+                        }
+                    }
+                }
+                if root.marks_supported: SectionTitle { text: Tr.t("marks_section"); }
+                if root.marks_supported: Card {
+                    Row {
+                        icon: Icons.check;
+                        title: Tr.t("marks_title");
+                        detail: root.marks_note;
+                        Switch { checked: root.marks_on; label: Tr.t("marks_title"); toggled => { root.marks_changed(self.checked); } }
+                    }
+                }
+                SectionTitle { text: Tr.t("general_bandwidth"); }
+                Card {
+                    Row {
+                        title: Tr.t("general_upload_limit");
+                        VerticalLayout { width: 130px; TextField { text <=> root.upload_limit; numeric: true; placeholder: Tr.t("general_bandwidth_none"); edited => { root.limits_changed(); } } }
+                        VerticalLayout { alignment: center; width: 34px; Muted { text: "KB/s"; } }
+                    }
+                    Row {
+                        ruled: true;
+                        title: Tr.t("general_download_limit");
+                        VerticalLayout { width: 130px; TextField { text <=> root.download_limit; numeric: true; placeholder: Tr.t("general_bandwidth_none"); edited => { root.limits_changed(); } } }
+                        VerticalLayout { alignment: center; width: 34px; Muted { text: "KB/s"; } }
+                    }
+                    Row {
+                        ruled: true;
+                        title: Tr.t("general_max_file");
+                        detail: Tr.t("general_max_file_hint");
+                        VerticalLayout { width: 130px; TextField { text <=> root.max_file; numeric: true; placeholder: Tr.t("general_max_file_none"); edited => { root.limits_changed(); } } }
+                        VerticalLayout { alignment: center; width: 34px; Muted { text: "MB"; } }
+                    }
+                }
+            }
+
+            // -------------------------------------------------------- advanced
+            if root.tab == 4: Page {
+                title: Tr.t("tab_advanced");
+                Card {
+                    Row {
+                        title: Tr.t("advanced_server");
+                        detail: root.server;
+                        if root.staging: Badge { text: Tr.t("staging_badge"); ink: Theme.warning; fill: Theme.warning-soft; }
+                    }
+                    Row {
+                        ruled: true;
+                        title: Tr.t("advanced_support");
+                        detail: Tr.t("advanced_support_hint");
+                        Button { small: true; text: Tr.t("advanced_open_log"); clicked => { root.open_log(); } }
+                        Button { small: true; text: Tr.t("advanced_open_data"); clicked => { root.open_data(); } }
+                    }
+                }
+                SectionTitle { text: Tr.t("advanced_ignore"); }
+                TextField { text <=> root.ignore_text; placeholder: Tr.t("advanced_ignore_example"); edited(t) => { root.ignore_changed(t); } }
+                Card {
+                    Row {
+                        title: Tr.t("advanced_reset");
+                        detail: Tr.t("advanced_reset_hint");
+                        Button { kind: "danger"; text: Tr.t("advanced_reset"); clicked => { root.reset_memory(); } }
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ the list of languages
+    if root.language_open && root.tab == 3: TouchArea { clicked => { root.language_open = false; } }
+    if root.language_open && root.tab == 3: Menu {
+        x: root.width - self.width - 44px;
+        y: 90px;
+        width: 220px;
+        height: root.languages.length * 31px + 10px;
+        for name[i] in root.languages: MenuItem {
+            text: name;
+            selected: i == root.language_index;
+            clicked => { root.language_open = false; root.language_index = i; root.language_changed(i); }
+        }
+    }
+}

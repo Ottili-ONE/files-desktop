@@ -36,7 +36,7 @@ fn icon_file(paths: &Paths, name: &str, bytes: &[u8]) -> Result<PathBuf, String>
 }
 
 #[allow(dead_code)]
-fn percent_encode_path(p: &str) -> String {
+pub(crate) fn percent_encode_path(p: &str) -> String {
     let mut out = String::new();
     for b in p.bytes() {
         match b { b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => out.push(b as char), _ => out.push_str(&format!("%{b:02X}")) }

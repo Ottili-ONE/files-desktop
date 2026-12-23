@@ -7,7 +7,7 @@ use crate::store::{Result, Store};
 use notify::{RecursiveMode, Watcher as _};
 use ottili_files_sync::name::Naming;
 use ottili_files_sync::{Answer, Command, Config, Engine, Event, Failure, Job, LocalId, OpenState, Outcome, Problem, RemoteId, Spot, Status};
-pub use ottili_files_sync::Work;
+pub use ottili_files_sync::{Looked, PathState, Work};
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -37,8 +37,11 @@ pub struct Options {
     /// How a person calls this computer. Part of the name of a copy.
     pub device: String,
     pub conflict_word: String,
-    /// Spaces that are not mirrored here.
-    pub excluded_spaces: Vec<String>,
+    /// Spaces and folders that are not mirrored here, by id. What was taken out leaves this computer once the
+    /// server has all of it; nothing on the server is touched.
+    pub excluded: Vec<String>,
+    /// Folders that are never mirrored, by the folder they are in and their name: (parent id, name).
+    pub hidden: Vec<(String, String)>,
     /// What a space is called on this computer, by its id. One that is not listed keeps the server's name.
     pub space_names: BTreeMap<String, String>,
     pub upload_limit_kbps: u32,
@@ -103,6 +106,8 @@ enum Message {
     Noticed(Vec<PathBuf>),
     NoticesLost,
     Answer(Answer),
+    /// What these paths are, for marks. Only looks.
+    Look(Vec<PathBuf>, Sender<Vec<Looked>>),
     Pause(bool),
     Scan,
     Quit,
@@ -117,6 +122,14 @@ impl Handle {
     /// The answer to "should very many files really be deleted or replaced?".
     pub fn answer(&self, answer: Answer) { let _ = self.0.send(Message::Answer(answer)); }
     pub fn quit(&self) { let _ = self.0.send(Message::Quit); }
+
+    /// What each of these paths is. They go from the top of the mirrored folder. `None` if the mirror does not
+    /// answer in time, or runs no more.
+    pub fn look_up(&self, paths: Vec<PathBuf>, patience: Duration) -> Option<Vec<Looked>> {
+        let (tell, told) = channel();
+        self.0.send(Message::Look(paths, tell)).ok()?;
+        told.recv_timeout(patience).ok()
+    }
 }
 
 struct Deed { kind: &'static str, path: String, other: Option<String> }
@@ -138,6 +151,8 @@ pub struct Mirror {
     /// What the server said when it refused a file.
     refusals: BTreeMap<String, String>,
     conflict_word: String,
+    excluded: BTreeSet<RemoteId>,
+    hidden: Vec<(RemoteId, String)>,
     _watcher: Option<notify::RecommendedWatcher>,
 }
 
@@ -169,11 +184,9 @@ impl Mirror {
             key: key.into(), device: options.device.as_str().into(), conflict_word: options.conflict_word.as_str().into(), naming: Naming::Unix,
             folds: cfg!(target_os = "macos"), notices: true, quiet: 3000, uploads: 3, downloads: 3, brake_files: 50, brake_share: 30, first_retry: 2000, last_retry: 300_000,
         };
-        let skipped = state.skipped.clone();
-        let mut engine = Engine::new(config, state);
-        let wanted: BTreeSet<RemoteId> = options.excluded_spaces.iter().map(|id| RemoteId(id.as_str().into())).collect();
-        for id in wanted.difference(&skipped) { engine.handle(Event::Skip(id.clone(), true), 0); }
-        for id in skipped.difference(&wanted).filter(|id| id.0.starts_with("spc_")) { engine.handle(Event::Skip(id.clone(), false), 0); }
+        let engine = Engine::new(config, state);
+        let excluded: BTreeSet<RemoteId> = options.excluded.iter().map(|id| RemoteId(id.as_str().into())).collect();
+        let hidden: Vec<(RemoteId, String)> = options.hidden.iter().map(|(parent, name)| (RemoteId(parent.as_str().into()), name.clone())).collect();
 
         let mut server = Server::new(&options.server, &options.token, &store.get("view")?.unwrap_or_default())?;
         server.space_names = options.space_names.clone();
@@ -190,7 +203,23 @@ impl Mirror {
             }
         })?;
         let watcher = watch(&folder, messages.0.clone()).map_err(|e| log::warn!("changes are not watched, the folder is read now and then: {e}")).ok();
-        Ok(Mirror { engine, disk, server: Arc::new(server), store, disk_jobs, messages, began: Instant::now(), paused: false, stages: 0, doing: BTreeMap::new(), moving: BTreeMap::new(), refusals: BTreeMap::new(), conflict_word: options.conflict_word.clone(), _watcher: watcher })
+        let mut mirror = Mirror { excluded, hidden, engine, disk, server: Arc::new(server), store, disk_jobs, messages, began: Instant::now(), paused: false, stages: 0, doing: BTreeMap::new(), moving: BTreeMap::new(), refusals: BTreeMap::new(), conflict_word: options.conflict_word.clone(), _watcher: watcher };
+        mirror.choose_folders();
+        Ok(mirror)
+    }
+
+    /// Tell the engine what this computer should not have. A folder that is named is found once the server's tree
+    /// was read; it is told before the engine is asked what to do about it.
+    fn choose_folders(&mut self) {
+        let remote = &self.engine.state().remote;
+        let mut wanted = self.excluded.clone();
+        wanted.extend(self.hidden.iter().filter_map(|(parent, name)| remote.named(parent, name).cloned()));
+        let skipped = &self.engine.state().skipped;
+        let add: Vec<RemoteId> = wanted.difference(skipped).cloned().collect();
+        // Only with the whole tree at hand is it certain that something is not one of the named folders.
+        let back: Vec<RemoteId> = if remote.is_whole() { skipped.difference(&wanted).cloned().collect() } else { vec![] };
+        for id in add { let now = self.now(); self.engine.handle(Event::Skip(id, true), now); }
+        for id in back { let now = self.now(); self.engine.handle(Event::Skip(id, false), now); }
     }
 
     pub fn handle(&self) -> Handle { Handle(self.messages.0.clone()) }
@@ -299,6 +328,22 @@ impl Mirror {
         Ok(())
     }
 
+    /// What a path below the mirrored folder is. A file that changed on the disk since the engine saw it is on
+    /// its way, even if the engine has not heard of the change yet.
+    fn look_up(&self, path: &Path) -> Looked {
+        let names: Option<Vec<&str>> = path.components().map(|part| part.as_os_str().to_str()).collect();
+        let unknown = Looked { state: PathState::Pending, id: None, parent: None, folder: false, print: None };
+        let Some(names) = names else { return unknown };
+        if names.first() == Some(&crate::disk::HOME) { return Looked { state: PathState::Excluded, ..unknown }; }
+        let mut looked = self.engine.look_up(&names);
+        if looked.state == PathState::Synced {
+            if let Some(print) = looked.print {
+                if !std::fs::symlink_metadata(self.disk.root().join(path)).is_ok_and(|meta| crate::disk::print_of(&meta) == print) { looked.state = PathState::Pending; }
+            }
+        }
+        looked
+    }
+
     fn folders(&self, paths: &[PathBuf]) -> Vec<LocalId> {
         let mut all = BTreeSet::new();
         for path in paths {
@@ -321,6 +366,7 @@ impl Mirror {
         let mut view = self.server.view();
         let started = Instant::now();
         loop {
+            self.choose_folders();
             if !self.paused {
                 // Never more than this in one go, so that answers are heard.
                 for _ in 0..64 { let Some(job) = self.engine.next(self.now()) else { break }; self.start(job)?; }
@@ -370,6 +416,7 @@ impl Mirror {
                     Message::NoticesLost | Message::Scan => self.engine.handle(Event::NoticesLost, self.now()),
                     Message::Answer(answer) => self.engine.handle(Event::Answered(answer), self.now()),
                     Message::Pause(paused) => self.paused = paused,
+                    Message::Look(paths, tell) => { let _ = tell.send(paths.iter().map(|path| self.look_up(path)).collect()); }
                     Message::Quit => return Ok(self.report()),
                 }
                 if paths.len() < 4096 { next = self.messages.1.try_recv().ok(); }

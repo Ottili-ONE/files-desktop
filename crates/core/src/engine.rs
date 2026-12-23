@@ -156,6 +156,9 @@ pub fn run_pair(ctx: &Ctx, pair: &Pair, emit: &mut dyn FnMut(Event)) -> Result<R
         emit(Event::Item { kind: "held".into(), path: pair.label.clone(), ok: false, detail: format!("{deletes} deletions held back") });
     }
 
+    // A backup lies anywhere on this computer: the activity list names its files with the whole way, so that they
+    // can be shown where they are.
+    let shown = |rel: &str| match pair.mode { Mode::UploadOnly { .. } => local_path(&pair.root, rel).to_string_lossy().into_owned(), Mode::TwoWay => rel.to_string() };
     let total = actions.iter().filter(|a| a.is_visible()).count();
     let mut ex = Exec { ctx, pair, tree: &tree, local: &local_map, remote: &remote_map, folder_ids: tree.folder_ids.clone(), up: Throttle::new(ctx.up_kbps), down: Throttle::new(ctx.down_kbps) };
     let mut done = 0usize;
@@ -163,14 +166,14 @@ pub fn run_pair(ctx: &Ctx, pair: &Pair, emit: &mut dyn FnMut(Event)) -> Result<R
         if ctx.control.stopped() { break; }
         if a.is_visible() { emit(Event::Progress { pair: pair.id.clone(), done, total, current: a.path().to_string() }); }
         match ex.apply(a, &mut report) {
-            Ok(Some((kind, detail))) => { ctx.store.log(&kind, a.path(), &detail, true).ok(); emit(Event::Item { kind, path: a.path().to_string(), ok: true, detail }); }
+            Ok(Some((kind, detail))) => { ctx.store.log(&kind, &shown(a.path()), &detail, true).ok(); emit(Event::Item { kind, path: shown(a.path()), ok: true, detail }); }
             Ok(None) => {}
             Err(e) if e.is_fatal_for_run() => { return Err(e); }
             Err(e) => {
                 report.failed += 1;
                 if report.first_error.is_none() { report.first_error = Some(e.to_string()); }
-                ctx.store.log("error", a.path(), &e.to_string(), false).ok();
-                emit(Event::Item { kind: "error".into(), path: a.path().to_string(), ok: false, detail: e.code() });
+                ctx.store.log("error", &shown(a.path()), &e.to_string(), false).ok();
+                emit(Event::Item { kind: "error".into(), path: shown(a.path()), ok: false, detail: e.code() });
             }
         }
         if a.is_visible() { done += 1; }
@@ -232,7 +235,17 @@ impl<'a> Exec<'a> {
                 Ok(None)
             }
             Action::Forget { path } => { self.ctx.store.remove(self.pid(), path)?; Ok(None) }
-            Action::Skip { path, reason } => { rep.skipped += 1; self.ctx.store.log("skipped", path, reason.code(), true).ok(); Ok(None) }
+            Action::Skip { path, reason } => {
+                rep.skipped += 1;
+                // Said once, not in every round.
+                let key = format!("skipped:{}:{path}", self.pid());
+                if self.ctx.store.kv_get(&key).as_deref() != Some(reason.code()) {
+                    let shown = match self.pair.mode { Mode::UploadOnly { .. } => self.lp(path).to_string_lossy().into_owned(), Mode::TwoWay => path.clone() };
+                    self.ctx.store.log("skipped", &shown, reason.code(), true).ok();
+                    self.ctx.store.kv_set(&key, reason.code()).ok();
+                }
+                Ok(None)
+            }
             Action::Upload { path, existing } => self.upload(path, existing.as_ref(), rep),
             Action::Download { path, remote } => self.download(path, remote, rep).map(Some),
             Action::Conflict { path, remote } => {

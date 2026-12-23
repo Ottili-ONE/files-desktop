@@ -46,6 +46,9 @@ jobs:
           path: target/screenshots
       - name: Clippy
         run: cargo clippy --workspace --locked --features ottili-files-gui/headless -- -D warnings
+      - name: Finder extension (macOS)
+        if: runner.os == 'macOS'
+        run: mkdir -p "target/finder/x.app/Contents" && packaging/macos/build-finder.sh 0.0.0 "target/finder/x.app"
       - name: Release build
         run: cargo build --release --locked -p ottili-files-gui -p ottili-files-cli
       - name: Upload binaries

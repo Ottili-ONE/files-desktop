@@ -35,45 +35,87 @@ Builds are not signed yet: Windows SmartScreen and macOS Gatekeeper will warn. O
 
 ## Screenshots
 
-| Status panel | Sign-in (the address stays visible if no browser opens) | Settings |
+| Status window | Folder backup | Choose folders |
 | --- | --- | --- |
-| ![The status panel](docs/screenshots/panel-ok.png) | ![Signing in](docs/screenshots/onboarding-1.png) | ![Sync settings](docs/screenshots/settings-1.png) |
+| ![The status window while files sync](docs/screenshots/panel-syncing.png) | ![Backup switches](docs/screenshots/settings-2.png) | ![Choosing folders](docs/screenshots/settings-1.png) |
 
-Every screen can be drawn without a display, in any of the eight languages:
+Every screen and state can be drawn without a display, in any of the eight languages:
 `cargo run -p ottili-files-gui --features headless --bin ottili-files-screenshots -- <dir> [lang]`.
-The CI runs this on Windows, macOS and Linux, so what you see is what ships.
 
 ## What it does
 
-- Two-way sync of one folder with the spaces you choose; conflicts keep both versions (a "conflict copy").
-- Safety: a large batch of deletions or replacements is held until you confirm; a file is never shown half written;
-  what is replaced or removed is kept for a day in `.ottili-files/removed` inside the folder. On Windows deletions
-  go to the system trash.
+### Sync
+
+- Two-way sync of one folder with your spaces; a file changed in two places is kept twice (a "conflict copy").
+- **Choose folders** (Settings > Sync): an unticked folder stays in Ottili Files and leaves this computer only once
+  everything in it has been uploaded. Nothing on the server is touched.
+- Safety: a large batch of deletions or replacements is held until you decide; a file is never shown half written;
+  what is replaced or removed is kept for a day in `.ottili-files/removed` inside the folder.
 - A folder that holds the files of one account is not taken over by another one.
-- Backup of whole computer folders into `Computer backups/<this computer>/` in your private space. Backups only
-  upload; you can choose to keep files in the backup after you delete them here. The settings show when each
-  folder last backed up, and a desktop notification says when a backup finished.
+- **Pause** for 2, 8 or 24 hours, or until you resume.
+
+### The window
+
+- Says what is going on (up to date, syncing, paused, offline, signed out, disk full, something to look at), what
+  is being transferred and what happened last, with the space used.
+- Asks only when it has to: many deletions, a conflict, files that did not go through, full storage, a missing
+  folder.
+- Each file has "show in folder" and "open in browser" (point at it).
+
+### Status marks in the file manager
+
+| Mark | Meaning |
+| --- | --- |
+| green check | the same here and in Ottili Files |
+| violet arrows | on its way, or not looked at yet |
+| red sign | it did not work or cannot work; the window says why |
+| grey dash | never synced (temporary and system files, names you listed) |
+
+A right click offers "Open in Ottili Files" and "Copy link".
+
+- **Linux: Nautilus, Nemo, Caja.** Switch it on under Settings > General (on by default after the first run). The app
+  writes a small extension into your home folder; the system needs the Python bridge of the file manager
+  (`python3-nautilus`, `nemo-python` or `python-caja`), and the file manager has to be restarted. Thunar and
+  Dolphin have no marks. The extension is tested against the running app with a stand-in for the file manager; how
+  a real file manager draws the marks has not been checked.
+- **macOS: a Finder extension** (`packaging/macos/finder`). It compiles and is signed on the build server.
+  **Not verified: it has never been loaded into a Finder**, so nobody has seen its marks or its menu. If it does not
+  build, the app is packaged without it.
+- **Windows:** no marks yet.
+
+The marks come from the running app over a Unix socket that only your own user can open
+(`~/.ottili-files/prod.sock`); it answers questions and changes nothing (`crates/core/src/status_socket.rs`).
+
+### Folder backup
+
+- One switch each for Desktop, Documents and Pictures (where your system says they are), and "Add folder".
+- Copies go one way, into `Computer backups/<this computer>/` in your private space. **Files on this computer are
+  never changed or deleted by a backup.** Changes made on the web do not come back. What you delete here stays in
+  the backup, unless you untick that for the folder.
+- Each folder shows its state and when it was last checked. A folder that cannot be found deletes nothing.
+- Switching a folder off keeps what was saved. When another account signs in, all backups are switched off until
+  switched on again.
+
+### Also
+
 - Sign-in by pairing this computer through the browser (PKCE on a loopback address). The device token lives in the
   system keychain (Windows, macOS) or in a private file (Linux). A device can be renamed or removed from the settings
-  (or with `ottili-files device rename <name>`), when the server supports it; removing asks first — the row says what
-  it means and waits for an explicit yes. If no
-  browser opens, the pairing address is shown in the window so you can type it into any browser.
-- Tray icon with status, start at sign-in, desktop notifications for "signed out", "many files removed",
-  "a file was changed in two places" and "some files could not be synced". The panel shows when the server is
-  not reachable, even while nothing is syncing.
-- A support log (`client.log`) in the data folder, written from the first line on, including panics.
-- A settings file that cannot be read never fails silently: the app says so, starts from its usual defaults, and
-  keeps a recovery copy (`settings.toml.bak`) next to the broken file.
-- File manager: a sidebar entry with the Ottili Files picture on Windows (like OneDrive) and Linux
-  (Nautilus, Nemo, Thunar, Dolphin). macOS has no supported way to add a sidebar favourite from a program.
+  (or with `ottili-files device rename <name>`), when the server supports it.
+- Tray icon, start at sign-in, notifications for "signed out", "many files removed", "changed in two places",
+  "could not be synced", "disk full" and finished backups.
+- A support log (`client.log`) in the data folder. A settings file that cannot be read is said so, nothing is synced with its choices missing, and a copy of it
+  is kept (`settings.toml.bak`).
+- A sidebar entry with the Ottili Files picture on Windows and Linux (Nautilus, Nemo, Thunar, Dolphin).
 
 ## Known limits (version 0.2)
 
 - Renaming this computer does not move its backup folder: backups stay under `Computer backups/<old name>/` on the
   server until that folder is created again under the new name.
-- No on-demand placeholders ("files on demand"): everything you sync is stored on the computer.
-- Windows still uses the engine of version 0.2; the new engine runs on Linux and macOS. The macOS build has not
-  been run yet.
+- **No "files on demand"** (placeholders that download when opened): everything you sync is stored on the computer.
+  It needs macOS File Provider or Windows Cloud Files and is not built. Use "choose folders" to save space.
+- Windows still uses the engine of version 0.2; the new engine runs on Linux and macOS. On Windows, "choose
+  folders" offers whole spaces only, and pausing and backups run on the old engine. On macOS the app builds and
+  passes its tests on the build server; nobody has used it on a Mac yet.
 - Large files are transferred whole: only the parts that did not arrive are sent again, not only the changed ones.
 - Links (symbolic) are left alone and not mirrored. A file with several names (hard links) is mirrored once per name.
 - Windows and macOS builds are checked by automated builds and tests, but the interface has had less hands-on
@@ -123,10 +165,10 @@ Releasing (artifacts, checklist, dry runs): see [RELEASE.md](RELEASE.md).
   cannot be used on this computer (the file is left out, nothing is lost).
 - **"No connection".** Shown while the server cannot be reached, even when nothing is syncing. Syncing resumes
   by itself; nothing is deleted while offline.
-- **Both versions of a file are kept.** When a file changed here and there at the same time, the older local
-  version is renamed to `… (conflict copy <computer> <time>)` and the server version stays. Nothing is lost.
-- **Many files were removed?** Large batches of deletions are held back until you confirm them in the window.
-  Deletions that go through land in the system trash, not the void.
+- **Both versions of a file are kept.** When a file changed here and there at the same time, the local
+  version is renamed to `… (conflict copy, <computer>)` and the server version stays. Nothing is lost.
+- **Many files were removed?** Large batches of deletions are held back until you decide in the window.
+  What is removed from the folder is kept for a day in `.ottili-files/removed`; in Ottili Files it is in the trash.
 - **Where is my data?** Settings → Advanced → Open data folder (state database, log file, token). The sync
   folder itself is where you put it during setup; change it in Settings → Sync.
 - **Something looks wrong?** Settings → Advanced → Reset sync memory makes the next run compare everything

@@ -52,6 +52,11 @@ pub struct BackupFolder {
     pub enabled: bool,
     /// Files deleted on this computer stay in the backup (the safe default for a backup).
     pub keep_deleted: bool,
+    /// What the folder is called in the backup. Given once, so that adding or switching off another folder never
+    /// moves this one into a different place. Empty in settings of earlier versions until it is first used.
+    pub name: String,
+    /// Taken off the list. The entry stays so that its name is not given to another folder.
+    pub removed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -64,6 +69,8 @@ pub struct Settings {
     pub sync_root: Option<PathBuf>,
     /// Space ids that are NOT mirrored here (everything else is).
     pub excluded_spaces: Vec<String>,
+    /// Folder ids inside the spaces that are NOT mirrored here.
+    pub excluded_folders: Vec<String>,
     pub backups: Vec<BackupFolder>,
     pub autostart: bool,
     pub poll_seconds: u64,
@@ -71,6 +78,8 @@ pub struct Settings {
     pub upload_limit_kbps: u32,
     pub download_limit_kbps: u32,
     pub paused: bool,
+    /// Unix seconds at which a pause ends by itself; `None`: when the person resumes.
+    pub paused_until: Option<i64>,
     pub onboarded: bool,
     pub notifications: bool,
     /// Extra name patterns to leave out (globs), on top of the built-in ones.
@@ -80,16 +89,16 @@ pub struct Settings {
 }
 
 impl Default for BackupFolder {
-    fn default() -> Self { BackupFolder { id: String::new(), path: PathBuf::new(), enabled: true, keep_deleted: true } }
+    fn default() -> Self { BackupFolder { id: String::new(), path: PathBuf::new(), enabled: true, keep_deleted: true, name: String::new(), removed: false } }
 }
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             language: None,
             device_name: gethostname::gethostname().to_string_lossy().to_string(),
-            sync_root: None, excluded_spaces: vec![], backups: vec![],
+            sync_root: None, excluded_spaces: vec![], excluded_folders: vec![], backups: vec![],
             autostart: true, poll_seconds: 30, upload_limit_kbps: 0, download_limit_kbps: 0,
-            paused: false, onboarded: false, notifications: true, ignore: vec![], max_file_mb: 0,
+            paused: false, paused_until: None, onboarded: false, notifications: true, ignore: vec![], max_file_mb: 0,
         }
     }
 }
@@ -157,7 +166,7 @@ pub fn save_merged(path: &Path, base: &Settings, next: &Settings) -> Result<()> 
             }
         };
     }
-    take!(language); take!(device_name); take!(sync_root); take!(excluded_spaces); take!(backups);
+    take!(language); take!(device_name); take!(sync_root); take!(excluded_spaces); take!(excluded_folders); take!(paused_until); take!(backups);
     take!(autostart); take!(poll_seconds); take!(upload_limit_kbps); take!(download_limit_kbps);
     take!(paused); take!(onboarded); take!(notifications); take!(ignore); take!(max_file_mb);
     if !conflicts.is_empty() {
@@ -194,7 +203,7 @@ mod tests {
         let f = dir.path().join("s.toml");
         let s = Settings {
             language: Some("de".into()),
-            backups: vec![BackupFolder { id: "b1".into(), path: "/x".into(), enabled: true, keep_deleted: false }],
+            backups: vec![BackupFolder { id: "b1".into(), path: "/x".into(), keep_deleted: false, ..Default::default() }],
             ..Default::default()
         };
         s.save(&f).unwrap();
@@ -245,7 +254,7 @@ mod tests {
         let mut window = base.clone();
         window.notifications = false;
         let mut cli = base.clone();
-        cli.backups.push(BackupFolder { id: "b1".into(), path: "/x".into(), enabled: true, keep_deleted: true });
+        cli.backups.push(BackupFolder { id: "b1".into(), path: "/x".into(), ..Default::default() });
         save_merged(&f, &base, &window).unwrap(); // the window saves first
         save_merged(&f, &base, &cli).unwrap();    // then the CLI, on its now-stale base
         let final_s = Settings::load(&f);

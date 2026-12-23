@@ -144,7 +144,7 @@ impl Look<'_> {
         }
     }
 
-    fn is_skipped(&self, id: &RemoteId) -> bool { !self.skipped.is_empty() && self.skipped.iter().any(|one| self.remote.is_within(id, one)) }
+    pub(crate) fn is_skipped(&self, id: &RemoteId) -> bool { !self.skipped.is_empty() && self.skipped.iter().any(|one| self.remote.is_within(id, one)) }
     fn there(&self, id: LocalId) -> Option<&RemoteId> { self.agreed.of_local(id) }
     fn on_disk(&self, name: &Name) -> Name { self.naming.to_disk(name) }
 
@@ -365,9 +365,9 @@ impl Look<'_> {
             return Step::Do(Action::MoveHere { id, dir, name: self.on_disk(&self.copy_name(dir, &"Files".into())) });
         };
         let Some(parent) = self.there(*dir) else { return Step::WaitFor(Node::Here(*dir), Why::Exists) };
-        let Some(folder) = self.remote.get(parent) else {
-            return if parent.is_top() { Step::Stuck(Problem::ReadOnly) } else { Step::Fix(vec![Fix::Forget(parent.clone())]) };
-        };
+        // The top holds the spaces and is nothing the server lists itself.
+        let folder = self.remote.get(parent);
+        if folder.is_none() && !parent.is_top() { return Step::Fix(vec![Fix::Forget(parent.clone())]); }
         let name = self.naming.from_disk(disk_name);
         if !name::is_valid(&name) { return Step::Stuck(Problem::Name); }
         if let Some(other) = self.remote.named(parent, &name) {
@@ -382,7 +382,8 @@ impl Look<'_> {
                 _ => Step::WaitFor(Node::There(other.clone()), Why::NameThere),
             };
         }
-        if !folder.writable { return Step::Stuck(Problem::ReadOnly); }
+        // Nothing can be made at the top, only a folder that is a space's can be taken up as such (above).
+        if !folder.is_some_and(|folder| folder.writable) { return Step::Stuck(Problem::ReadOnly); }
         if !self.folds {
             let key = name::key(&name);
             let first = self.local.children(*dir).filter(|(other, one)| *one != id && self.there(*one).is_none() && name::key(&self.naming.from_disk(other)) == key).map(|(other, _)| other).min();

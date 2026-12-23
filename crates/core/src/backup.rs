@@ -38,7 +38,50 @@ pub fn id_for(path: &Path) -> String {
 }
 
 pub fn folder_for(path: &Path) -> BackupFolder {
-    BackupFolder { id: id_for(path), path: path.to_path_buf(), enabled: true, keep_deleted: true }
+    BackupFolder { id: id_for(path), path: path.to_path_buf(), ..Default::default() }
+}
+
+/// Back up this folder: switch it on again if it was on the list before (same place in the backup, same memory),
+/// or add it under a name no other entry has.
+pub fn add(folders: &mut Vec<BackupFolder>, path: &Path) {
+    match folders.iter_mut().find(|b| b.path == path) {
+        Some(b) => { b.enabled = true; b.removed = false; }
+        None => folders.push(folder_for(path)),
+    }
+    assign_names(folders);
+}
+
+/// Stop backing up this folder. What is in the backup stays there, and nothing on this computer is touched.
+pub fn turn_off(folders: &mut [BackupFolder], path: &Path) {
+    // The names are fixed first: what the others are called must not depend on this one being on.
+    assign_names(folders);
+    for b in folders.iter_mut().filter(|b| b.path == path) { b.enabled = false; }
+}
+
+/// Take a folder off the list.
+pub fn remove(folders: &mut [BackupFolder], id: &str) {
+    assign_names(folders);
+    for b in folders.iter_mut().filter(|b| b.id == id) { b.enabled = false; b.removed = true; }
+}
+
+fn own_name(path: &Path) -> String { clean_part(&path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Folder".into())) }
+
+/// Give every entry that has no name yet one that no other entry has. The folders that are on get theirs first, in
+/// their order: that is what earlier versions called them. Says whether anything changed.
+pub fn assign_names(folders: &mut [BackupFolder]) -> bool {
+    let mut changed = false;
+    for enabled_first in [true, false] {
+        for i in 0..folders.len() {
+            if !folders[i].name.is_empty() || folders[i].enabled != enabled_first { continue; }
+            let base = own_name(&folders[i].path);
+            let mut name = base.clone();
+            let mut n = 2;
+            while folders.iter().any(|f| f.name.eq_ignore_ascii_case(&name)) { name = format!("{base} ({n})"); n += 1; }
+            folders[i].name = name;
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// A name that is safe as one path part on every system.
@@ -48,36 +91,21 @@ pub fn clean_part(name: &str) -> String {
     if s.is_empty() { "Folder".into() } else { s }
 }
 
-/// The name a backed-up folder gets online: its own name (`Documents`), made unique among the others.
+/// The names the folders have in the backup, in their order.
 pub fn display_names(folders: &[BackupFolder]) -> Vec<String> {
-    let mut used: Vec<String> = vec![];
-    let mut out = vec![];
-    for f in folders {
-        let base = clean_part(&f.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Folder".into()));
-        let mut name = base.clone();
-        let mut n = 2;
-        while used.iter().any(|u| u.eq_ignore_ascii_case(&name)) { name = format!("{base} ({n})"); n += 1; }
-        used.push(name.clone());
-        out.push(name);
-    }
-    out
+    let mut all = folders.to_vec();
+    assign_names(&mut all);
+    all.into_iter().map(|f| f.name).collect()
 }
 
 pub fn remote_prefix(device: &str, folder_name: &str) -> String {
     format!("{}/{}/{}", BACKUP_ROOT, clean_part(device), clean_part(folder_name))
 }
 
-/// The name a backup pair goes by — the same label the sync engine gives it (`backup:<folder id>`).
-/// Enabled folders are numbered among themselves, as the engine does; a folder that is no longer
-/// enabled falls back to its own name, and an unknown id to the id itself.
+/// The name a backup pair (`backup:<folder id>`) goes by; an unknown one is shown as it is.
 pub fn pair_name(folders: &[BackupFolder], pair: &str) -> String {
     let id = pair.strip_prefix("backup:").unwrap_or(pair);
-    let enabled: Vec<BackupFolder> = folders.iter().filter(|b| b.enabled).cloned().collect();
-    let names = display_names(&enabled);
-    if let Some(i) = enabled.iter().position(|b| b.id == id) { return names[i].clone(); }
-    folders.iter().find(|b| b.id == id)
-        .and_then(|b| b.path.file_name().map(|n| n.to_string_lossy().to_string()))
-        .unwrap_or_else(|| id.to_string())
+    folders.iter().position(|b| b.id == id).map(|i| display_names(folders)[i].clone()).unwrap_or_else(|| id.to_string())
 }
 
 /// Why a folder cannot be a backup source (checked when it is added).
@@ -102,6 +130,31 @@ mod tests {
     }
 
     #[test]
+    fn a_name_in_the_backup_is_kept_whatever_happens_to_the_other_folders() {
+        let mut all = vec![];
+        add(&mut all, Path::new("/home/a/Documents"));
+        add(&mut all, Path::new("/mnt/x/Documents"));
+        turn_off(&mut all, Path::new("/home/a/Documents"));
+        assert_eq!((all[0].enabled, all[1].name.as_str()), (false, "Documents (2)"), "the second one stays where it was");
+        remove(&mut all, &id_for(Path::new("/home/a/Documents")));
+        add(&mut all, Path::new("/srv/Documents"));
+        assert_eq!(all[2].name, "Documents (3)", "the name of a removed folder is not given away");
+        add(&mut all, Path::new("/home/a/Documents"));
+        assert_eq!((all.len(), all[0].enabled, all[0].removed, all[0].name.as_str()), (3, true, false, "Documents"), "the same folder comes back to its own place");
+    }
+
+    #[test]
+    fn settings_of_an_earlier_version_keep_the_names_they_had() {
+        // Before names were stored, only the folders that were on were numbered.
+        let mut off = folder_for(Path::new("/a/Documents"));
+        off.enabled = false;
+        let mut all = vec![off, folder_for(Path::new("/b/Documents"))];
+        assert!(assign_names(&mut all));
+        assert_eq!((all[1].name.as_str(), all[0].name.as_str()), ("Documents", "Documents (2)"));
+        assert!(!assign_names(&mut all));
+    }
+
+    #[test]
     fn prefix_has_the_documented_shape() {
         assert_eq!(remote_prefix("My Laptop", "Notes"), "Computer backups/My Laptop/Notes");
         assert_eq!(remote_prefix("a/b", "c"), "Computer backups/a-b/c");
@@ -113,9 +166,7 @@ mod tests {
         let mut pics = folder_for(Path::new("/home/a/Pictures"));
         pics.enabled = false;
         let all = vec![docs.clone(), pics.clone()];
-        // numbering counts only the enabled folders, as service::pairs does
         assert_eq!(pair_name(&all, &format!("backup:{}", docs.id)), "Documents");
-        // a disabled folder falls back to its own file name
         assert_eq!(pair_name(&all, &format!("backup:{}", pics.id)), "Pictures");
         // an unknown id is shown as it is
         assert_eq!(pair_name(&[], "backup:bk_nope"), "bk_nope");

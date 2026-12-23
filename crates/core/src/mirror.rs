@@ -1,8 +1,9 @@
 //! The background worker where the new engine runs (Linux and macOS): the spaces are mirrored by
 //! `ottili-files-client`, the backup folders still go up through the round of this crate.
 
-use crate::config::{Env, Settings};
-use crate::daemon::{say, Command, FileNow, FileState, FileWork, Status, Update};
+use crate::config::Env;
+use crate::daemon::{pause_is_over, say, set_paused, Command, FileNow, FileState, FileWork, Status, Update};
+use crate::status::{BackupPlace, Board};
 use crate::engine::{Control, Event};
 use crate::error::Error;
 use crate::i18n::Lang;
@@ -15,6 +16,7 @@ pub use ottili_files_client::run::Phase;
 use ottili_files_client::run::{Handle, Mirror, News, Options, Report, Why, Work};
 use ottili_files_sync::Answer;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -54,7 +56,10 @@ pub(crate) fn options(svc: &Service, lang: &Lang) -> Result<Options, Error> {
         state: state_path(&svc.paths.data_dir.join("mirror"), &svc.sync_root(), &account, lang)?,
         device: svc.settings.device_name.clone(),
         conflict_word: lang.t("conflict_word"),
-        excluded_spaces: svc.settings.excluded_spaces.clone(),
+        excluded: svc.settings.excluded_spaces.iter().chain(&svc.settings.excluded_folders).cloned().collect(),
+        // Backups are stored in the private space. They must not come down again as a second copy, and deleting
+        // that copy would delete the backup.
+        hidden: spaces.iter().filter(|space| space.kind == "private").map(|space| (space.id.clone(), crate::backup::BACKUP_ROOT.to_string())).collect(),
         space_names,
         upload_limit_kbps: svc.settings.upload_limit_kbps,
         download_limit_kbps: svc.settings.download_limit_kbps,
@@ -135,7 +140,7 @@ pub fn sync_once(svc: &Service, mut done: impl FnMut(&str, &str)) -> Result<Repo
 }
 
 /// One mirror that runs on a thread of its own.
-struct Running { handle: Handle, news: Receiver<News>, ended: Receiver<Status> }
+struct Running { handle: Handle, news: Receiver<News>, ended: Receiver<Status>, thread: std::thread::JoinHandle<()> }
 
 /// Why there is no mirror: the server or the sign-in, or this computer.
 enum NotStarted { Service(Error), Here(Status, String) }
@@ -148,36 +153,59 @@ fn start(svc: &Service) -> Result<Running, NotStarted> {
     handle.pause(svc.settings.paused);
     let (tell, news) = channel();
     let (end, ended) = channel();
-    std::thread::Builder::new().name("ottili-mirror".into()).spawn(move || {
+    let thread = std::thread::Builder::new().name("ottili-mirror".into()).spawn(move || {
         if let Err(e) = mirror.run(None, |one| { let _ = tell.send(one.clone()); }) { log::warn!("mirroring stopped: {e}"); let _ = end.send(trouble(e.as_ref())); }
     }).map_err(|e| NotStarted::Service(Error::other(e.to_string())))?;
-    Ok(Running { handle, news, ended })
+    Ok(Running { handle, news, ended, thread })
 }
 
-fn set_paused(svc: &mut Service, paused: bool) {
-    svc.settings = Settings::load(&svc.paths.settings_file());
-    let base = svc.settings.clone();
-    svc.settings.paused = paused;
-    let _ = crate::config::save_merged(&svc.paths.settings_file(), &base, &svc.settings);
+/// Start mirroring. First: is this still the account the backup folders were chosen for? Without an answer to
+/// that nothing starts, so nothing of them goes up unchecked.
+fn begin(svc: &mut Service, out: &Sender<Update>) -> Result<Running, NotStarted> {
+    let session = svc.api.session().map_err(NotStarted::Service)?;
+    if svc.guard_backup_account(&format!("{}/{}", session.company_id, session.subject_id)).map_err(NotStarted::Service)? { let _ = out.send(Update::BackupState); }
+    start(svc)
+}
+
+/// The backup runs on a thread of its own, so that a long upload does not hold up pausing, news or the mirror.
+struct Backup { control: Arc<Control>, thread: std::thread::JoinHandle<()> }
+
+fn start_backup(env: Env, out: Sender<Update>) -> Option<Backup> {
+    let control = Arc::new(Control::new());
+    let stop = control.clone();
+    let thread = std::thread::Builder::new().name("ottili-backup".into()).spawn(move || back_up(env, &stop, &out)).ok()?;
+    Some(Backup { control, thread })
 }
 
 /// Upload what is new in the backup folders.
-fn back_up(svc: &Service, out: &Sender<Update>) {
+fn back_up(env: Env, control: &Control, out: &Sender<Update>) {
+    let svc = match Service::open(env) { Ok(svc) => svc, Err(e) => { log::warn!("backup: {e}"); return; } };
     if !svc.settings.backups.iter().any(|b| b.enabled) { return; }
     let mut emit = |e: Event| match e {
+        Event::Started { .. } => { let _ = out.send(Update::BackupState); }
         Event::Item { kind, path, ok, detail } => { let _ = out.send(Update::Item { kind, path, ok, detail }); }
-        Event::Finished { pair, report } if report.changed() > 0 => {
+        Event::Finished { pair, report } => {
             let at = now_secs();
-            if svc.store.kv_set(&format!("backup_last:{pair}"), &at.to_string()).is_ok() { let _ = out.send(Update::BackupDone { pair, at }); }
+            if report.changed() > 0 && svc.store.kv_set(&format!("backup_last:{pair}"), &at.to_string()).is_ok() { let _ = out.send(Update::BackupDone { pair, at }); }
         }
         _ => {}
     };
-    if let Err(e) = svc.back_up(&Control::new(), &mut emit) { log::warn!("backup: {e}"); }
+    if let Err(e) = svc.back_up(control, &mut emit) { log::warn!("backup: {e}"); }
+    let _ = out.send(Update::BackupState);
 }
 
-pub(crate) fn run(env: Env, commands: Receiver<Command>, out: Sender<Update>) {
+/// Tell the board what is looked after from now on.
+fn mark(board: &Board, svc: &Service, handle: Handle) {
+    let backups = svc.settings.backups.iter().filter(|b| b.enabled).map(|b| BackupPlace { pair: format!("backup:{}", b.id), path: b.path.clone() }).collect();
+    let lang = svc.lang();
+    board.say(lang.t("marks_menu_open"), lang.t("marks_menu_copy"));
+    board.looking_after(Some(handle), svc.sync_root(), svc.api.base().to_string(), svc.paths.state_db(), backups, svc.settings.ignore.clone());
+}
+
+pub(crate) fn run(env: Env, commands: Receiver<Command>, out: Sender<Update>, board: Arc<Board>) {
     let mut svc: Option<Service> = None;
     let mut running: Option<Running> = None;
+    let mut backup: Option<Backup> = None;
     let mut retry_at = Instant::now();
     let mut backup_at = Instant::now();
     let mut last_sync = None;
@@ -188,9 +216,9 @@ pub(crate) fn run(env: Env, commands: Receiver<Command>, out: Sender<Update>) {
         if running.is_none() && Instant::now() >= retry_at {
             retry_at = Instant::now() + RETRY;
             match Service::open(env) {
-                Ok(opened) => {
-                    match start(&opened) {
-                        Ok(one) => running = Some(one),
+                Ok(mut opened) => {
+                    match begin(&mut opened, &out) {
+                        Ok(one) => { mark(&board, &opened, one.handle.clone()); running = Some(one); }
                         Err(NotStarted::Service(Error::NotSignedIn | Error::SessionEnded)) => { TokenStore::new(env, &opened.paths).clear(); say(&out, Status::SignedOut); }
                         Err(NotStarted::Service(e)) if e.is_transient() => say(&out, Status::Offline),
                         Err(NotStarted::Service(e)) => { log::warn!("the folder cannot be mirrored: {e}"); say(&out, Status::Attention { detail: e.to_string() }); }
@@ -203,17 +231,30 @@ pub(crate) fn run(env: Env, commands: Receiver<Command>, out: Sender<Update>) {
         }
 
         let mut stop = false;
+        let mut forget = false;
+        let pause = |svc: &mut Option<Service>, running: &Option<Running>, backup: &Option<Backup>, until: Option<i64>| {
+            if let Some(s) = svc.as_mut() { set_paused(s, true, until); }
+            if let Some(r) = running { r.handle.pause(true); }
+            if let Some(b) = backup { b.control.stop(); }
+        };
         match commands.recv_timeout(Duration::from_millis(250)) {
             Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => break,
-            Ok(Command::Reload) => { stop = true; retry_at = Instant::now(); }
+            Ok(Command::Reload) => { stop = true; retry_at = Instant::now(); backup_at = Instant::now(); }
             Ok(Command::SyncNow) => { retry_at = Instant::now(); backup_at = Instant::now(); if let Some(r) = &running { r.handle.scan(); } }
-            Ok(Command::Pause) => { if let Some(s) = svc.as_mut() { set_paused(s, true); }
-                if let Some(r) = &running { r.handle.pause(true); } say(&out, Status::Paused); }
-            Ok(Command::Resume) => { if let Some(s) = svc.as_mut() { set_paused(s, false); }
-                if let Some(r) = &running { r.handle.pause(false); } }
+            Ok(Command::Pause) => { pause(&mut svc, &running, &backup, None); say(&out, Status::Paused); }
+            Ok(Command::PauseFor(hours)) => { pause(&mut svc, &running, &backup, Some(now_secs() + i64::from(hours) * 3600)); say(&out, Status::Paused); }
+            Ok(Command::Resume) => { if let Some(s) = svc.as_mut() { set_paused(s, false, None); } backup_at = Instant::now(); if let Some(r) = &running { r.handle.pause(false); } }
             Ok(Command::ConfirmDeletions) => { if let Some(r) = &running { r.handle.answer(Answer::GoOn); } }
             Ok(Command::KeepFiles) => { if let Some(r) = &running { r.handle.answer(Answer::PutBack); } }
+            Ok(Command::ResetMemory) => { stop = true; forget = true; retry_at = Instant::now(); }
             Err(RecvTimeoutError::Timeout) => {}
+        }
+        if let Some(s) = svc.as_mut() {
+            if pause_is_over(&s.settings, now_secs()) {
+                set_paused(s, false, None);
+                backup_at = Instant::now();
+                if let Some(r) = &running { r.handle.pause(false); }
+            }
         }
 
         if let (Some(r), Some(s)) = (&running, &svc) {
@@ -238,19 +279,33 @@ pub(crate) fn run(env: Env, commands: Receiver<Command>, out: Sender<Update>) {
                 }
             }
             if let Ok(status) = r.ended.try_recv() { say(&out, status); stop = true; }
-            if !stop && !s.settings.paused && Instant::now() >= backup_at {
+            if !stop && !s.settings.paused && Instant::now() >= backup_at && backup.as_ref().is_none_or(|b| b.thread.is_finished()) {
                 backup_at = Instant::now() + Duration::from_secs(s.settings.poll_seconds.max(60));
-                back_up(s, &out);
+                backup = start_backup(env, out.clone());
             }
         }
         if stop {
-            if let Some(r) = running.take() { r.handle.quit(); }
+            board.clear();
+            // What was chosen may have changed: the run that is on stops after the file it is at.
+            if let Some(b) = &backup { b.control.stop(); }
+            if let Some(r) = running.take() {
+                r.handle.quit();
+                // What it remembers may only be taken away once it has stopped writing it.
+                if forget { let _ = r.thread.join(); }
+            }
+            if forget {
+                if let Some(s) = &svc {
+                    if let Err(e) = std::fs::remove_dir_all(s.paths.data_dir.join("mirror")) { log::warn!("reset: {e}"); }
+                }
+            }
             // What it was doing is not being done any more.
             (batch, held) = (0, 0);
             if !open.0.is_empty() || open.1 > 0 { open = (Vec::new(), 0); let _ = out.send(Update::Files { files: vec![], more: 0 }); }
             let _ = out.send(Update::Held(0));
         }
     }
+    board.clear();
+    if let Some(b) = &backup { b.control.stop(); }
     if let Some(r) = running { r.handle.quit(); }
 }
 

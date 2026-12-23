@@ -38,7 +38,10 @@ impl Service {
     }
 
     pub fn with_token(env: Env, paths: Paths, token: &str) -> Result<Service> {
-        let settings = Settings::load(&paths.settings_file());
+        let mut settings = Settings::load(&paths.settings_file());
+        // Folders added by an earlier version get their name in the backup written down before anything else changes.
+        let base = settings.clone();
+        if backup::assign_names(&mut settings.backups) { crate::config::save_merged(&paths.settings_file(), &base, &settings)?; }
         let store = Store::open(&paths.state_db())?;
         let api = Api::new(&env.base_url(), token);
         Ok(Service { env, paths, settings, store, api })
@@ -59,9 +62,8 @@ impl Service {
                 hidden: if space.kind == "private" { vec![backup::BACKUP_ROOT.to_string()] } else { vec![] } });
         }
         if let Some(private) = overview.spaces.iter().find(|s| s.kind == "private") {
-            let enabled: Vec<_> = self.settings.backups.iter().filter(|b| b.enabled).cloned().collect();
-            let names = backup::display_names(&enabled);
-            for (b, name) in enabled.iter().zip(names) {
+            let names = backup::display_names(&self.settings.backups);
+            for (b, name) in self.settings.backups.iter().zip(names).filter(|(b, _)| b.enabled) {
                 pairs.push(Pair {
                     id: format!("backup:{}", b.id), label: name.clone(), root: b.path.clone(), space_id: private.id.clone(),
                     remote_prefix: backup::remote_prefix(&self.settings.device_name, &name), mode: Mode::UploadOnly { keep_deleted: b.keep_deleted }, hidden: vec![],
@@ -96,7 +98,23 @@ impl Service {
         let mut summary = Summary { quota: overview.quota.clone(), folders: pairs.len(), ..Default::default() };
         for pair in &pairs {
             if control.stopped() { break; }
-            match engine::run_pair(&ctx, pair, emit) {
+            let backup = pair.id.starts_with("backup:");
+            if backup { self.note_backup_state(&pair.id, "running", "1"); }
+            let result = engine::run_pair(&ctx, pair, emit);
+            if backup {
+                self.note_backup_state(&pair.id, "running", "");
+                match &result {
+                    // A run that was stopped half way says nothing about the folder.
+                    _ if control.stopped() => {}
+                    Ok(r) => {
+                        self.note_backup_state(&pair.id, "held", &if r.held_deletions > 0 { r.held_deletions.to_string() } else { String::new() });
+                        self.note_backup_state(&pair.id, "error", r.first_error.as_deref().unwrap_or(""));
+                        if r.failed == 0 { self.note_backup_state(&pair.id, "checked", &crate::store::now_secs().to_string()); }
+                    }
+                    Err(e) => self.note_backup_state(&pair.id, "error", &if pair.root.is_dir() { e.code() } else { "folder_missing".to_string() }),
+                }
+            }
+            match result {
                 Ok(r) => add(&mut summary.report, &r),
                 Err(e) if matches!(e, Error::SessionEnded | Error::NotSignedIn) => return Err(e),
                 Err(e) if e.is_transient() => return Err(e),
@@ -104,6 +122,33 @@ impl Service {
             }
         }
         Ok(summary)
+    }
+
+    /// What the settings show about one backed up folder: `backup_<what>:<pair>`.
+    fn note_backup_state(&self, pair: &str, what: &str, value: &str) {
+        if let Err(e) = self.store.kv_set(&format!("backup_{what}:{pair}"), value) { log::warn!("backup state: {e}"); }
+    }
+
+    /// The folders of this computer were chosen by whoever was signed in then. When another account signs in, they
+    /// are not sent to it: every backup is switched off until that person switches it on. Says whether it did.
+    pub fn guard_backup_account(&mut self, account: &str) -> Result<bool> {
+        let known = self.store.kv_get("backup_account");
+        if known.as_deref() == Some(account) { return Ok(false); }
+        let mut switched = false;
+        if known.is_some() && self.settings.backups.iter().any(|b| b.enabled) {
+            let base = self.settings.clone();
+            backup::assign_names(&mut self.settings.backups);
+            for b in &mut self.settings.backups { b.enabled = false; }
+            crate::config::save_merged(&self.paths.settings_file(), &base, &self.settings)?;
+            switched = true;
+        }
+        if known.is_some() {
+            // What was remembered belongs to the files of the other account.
+            for b in &self.settings.backups { self.store.clear_pair(&format!("backup:{}", b.id))?; }
+        }
+        self.store.kv_set("backup_account", account)?;
+        self.store.kv_set("backup_switched_off", if switched { "1" } else { "" })?;
+        Ok(switched)
     }
 }
 
@@ -170,6 +215,23 @@ mod tests {
         assert!(matches!(pairs[2].mode, Mode::UploadOnly { keep_deleted: true }));
         svc.settings.excluded_spaces = vec!["c".into()];
         assert_eq!(svc.pairs(&ov).len(), 2);
+    }
+
+    #[test]
+    fn another_account_does_not_get_the_folders_of_this_computer() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths { config_dir: t.path().join("c"), data_dir: t.path().join("d") };
+        std::fs::create_dir_all(&paths.config_dir).unwrap();
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        let mut svc = Service::with_token(Env::Staging, paths.clone(), "otf_x").unwrap();
+        backup::add(&mut svc.settings.backups, &t.path().join("Documents"));
+        svc.settings.save(&paths.settings_file()).unwrap();
+        assert!(!svc.guard_backup_account("co/anna").unwrap());
+        assert!(!svc.guard_backup_account("co/anna").unwrap());
+        assert!(svc.settings.backups[0].enabled);
+        assert!(svc.guard_backup_account("co/ben").unwrap());
+        assert!(!svc.settings.backups[0].enabled);
+        assert!(!Settings::load(&paths.settings_file()).backups[0].enabled, "also for whoever reads the settings next");
     }
 }
 

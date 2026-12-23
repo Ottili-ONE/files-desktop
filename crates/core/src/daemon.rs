@@ -6,6 +6,7 @@ use crate::engine::{Control, Event};
 use crate::error::Error;
 use crate::secrets::TokenStore;
 use crate::service::Service;
+use crate::status::Board;
 use crate::store::now_secs;
 use notify::{RecursiveMode, Watcher};
 use std::path::Path;
@@ -18,11 +19,15 @@ use std::time::Duration;
 pub enum Command {
     SyncNow,
     Pause,
+    /// Pause and go on by itself after this many hours.
+    PauseFor(u32),
     Resume,
     /// The person agreed to carry out deletions that were held back.
     ConfirmDeletions,
     /// The person wants to keep what would have been deleted.
     KeepFiles,
+    /// Forget what was synced and compare everything again. No file is deleted.
+    ResetMemory,
     /// Settings or sign-in changed on disk: start over with them.
     Reload,
     Quit,
@@ -67,14 +72,21 @@ pub enum Update {
     Held(usize),
     /// A backup folder finished uploading something (`pair` is its pair id, `at` the time).
     BackupDone { pair: String, at: i64 },
+    /// Something about the backup folders changed: one started, ended or was switched off.
+    BackupState,
     /// What is not done yet: the first of them by name, and how many more there are.
     Files { files: Vec<FileNow>, more: usize },
 }
 
 pub struct Handle {
     tx: Sender<Command>,
+    /// What each file is, for the window and the file manager.
+    pub board: Arc<Board>,
     pub updates: Receiver<Update>,
     join: Option<std::thread::JoinHandle<()>>,
+    /// Answers the file manager for as long as the worker runs.
+    #[cfg(unix)]
+    _marks: Option<crate::status_socket::Server>,
 }
 
 impl Handle {
@@ -100,13 +112,21 @@ impl InstanceLock {
 pub fn spawn(env: Env) -> Handle {
     let (tx, rx) = channel::<Command>();
     let (utx, urx) = channel::<Update>();
+    let board = Board::new();
+    #[cfg(unix)]
+    let marks = board.clone();
     let join = std::thread::Builder::new().name("ottili-sync".into()).spawn(move || {
         #[cfg(unix)]
-        crate::mirror::run(env, rx, utx);
+        crate::mirror::run(env, rx, utx, marks);
         #[cfg(not(unix))]
         run(env, rx, utx);
     }).expect("thread");
-    Handle { tx, updates: urx, join: Some(join) }
+    #[cfg(unix)]
+    let server = Paths::for_env(env).ok().and_then(|paths| {
+        let at = crate::status_socket::socket_path(env, &paths);
+        crate::status_socket::serve(&at, board.clone()).map_err(|e| log::warn!("no status marks in the file manager: {e}")).ok()
+    });
+    Handle { tx, board, updates: urx, join: Some(join), #[cfg(unix)] _marks: server }
 }
 
 pub(crate) fn say(u: &Sender<Update>, s: Status) { let _ = u.send(Update::Status(s)); }
@@ -147,11 +167,14 @@ fn run(env: Env, cmds: Receiver<Command>, out: Sender<Update>) {
             Ok(Command::SyncNow) => { force = true; backoff = 0; }
             Ok(Command::ConfirmDeletions) => { force = true; confirm = true; }
             Ok(Command::KeepFiles) => { force = true; }
-            Ok(Command::Pause) => { set_paused(&mut svc, true); say(&out, Status::Paused); continue; }
-            Ok(Command::Resume) => { set_paused(&mut svc, false); force = true; }
+            Ok(Command::ResetMemory) => { if let Some(s) = svc.as_ref() { if let Err(e) = s.store.clear_all() { log::warn!("reset: {e}"); } } svc = None; watch_key.clear(); continue; }
+            Ok(Command::Pause) => { if let Some(s) = svc.as_mut() { set_paused(s, true, None); } say(&out, Status::Paused); continue; }
+            Ok(Command::PauseFor(hours)) => { if let Some(s) = svc.as_mut() { set_paused(s, true, Some(now_secs() + i64::from(hours) * 3600)); } say(&out, Status::Paused); continue; }
+            Ok(Command::Resume) => { if let Some(s) = svc.as_mut() { set_paused(s, false, None); } force = true; }
             Ok(Command::Reload) => { svc = None; watch_key.clear(); continue; }
             Err(RecvTimeoutError::Timeout) => {}
         }
+        if let Some(s) = svc.as_mut() { if pause_is_over(&s.settings, now_secs()) { set_paused(s, false, None); force = true; } }
         let Some(s) = svc.as_ref() else { continue };
         if s.settings.paused { say(&out, Status::Paused); continue; }
 
@@ -269,17 +292,18 @@ fn note_backup(store: &crate::store::Store, pair: &str, report: &crate::engine::
 #[cfg_attr(unix, allow(dead_code))]
 fn now_millis() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0) }
 
-#[cfg_attr(unix, allow(dead_code))]
-fn set_paused(svc: &mut Option<Service>, paused: bool) {
-    if let Some(s) = svc.as_mut() {
-        // The loop's copy can be seconds old (the poller waits between rounds): reload before
-        // writing, and merge, so a pause can never undo what the window or the CLI changed since.
-        s.settings = Settings::load(&s.paths.settings_file());
-        let base = s.settings.clone();
-        s.settings.paused = paused;
-        let _ = crate::config::save_merged(&s.paths.settings_file(), &base, &s.settings);
-    }
+pub(crate) fn set_paused(s: &mut Service, paused: bool, until: Option<i64>) {
+    // The loop's copy can be seconds old (the poller waits between rounds): reload before
+    // writing, and merge, so a pause can never undo what the window or the CLI changed since.
+    s.settings = Settings::load(&s.paths.settings_file());
+    let base = s.settings.clone();
+    s.settings.paused = paused;
+    s.settings.paused_until = until;
+    let _ = crate::config::save_merged(&s.paths.settings_file(), &base, &s.settings);
 }
+
+/// Was the pause for a time that has passed?
+pub(crate) fn pause_is_over(settings: &Settings, now: i64) -> bool { settings.paused && settings.paused_until.is_some_and(|until| now >= until) }
 
 #[cfg_attr(unix, allow(dead_code))]
 fn watch_key_of(s: &Service) -> String {
@@ -322,6 +346,18 @@ mod tests {
         // a later idle round must not overwrite the time of the last real backup
         assert!(!note_backup(&store, "backup:bk_1", &idle, 300));
         assert_eq!(store.kv_get("backup_last:backup:bk_1").as_deref(), Some("200"));
+    }
+
+    #[test]
+    fn a_pause_for_some_hours_ends_by_itself_and_an_open_one_does_not() {
+        let mut settings = Settings { paused: true, paused_until: Some(1000), ..Settings::default() };
+        assert!(!pause_is_over(&settings, 999));
+        assert!(pause_is_over(&settings, 1000));
+        settings.paused_until = None;
+        assert!(!pause_is_over(&settings, i64::MAX));
+        settings.paused = false;
+        settings.paused_until = Some(1);
+        assert!(!pause_is_over(&settings, 5));
     }
 
     #[test]

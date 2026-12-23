@@ -1,0 +1,454 @@
+// The building blocks. Screens are made of these only, so that everything looks and answers alike.
+import { Theme, Icons } from "theme.slint";
+
+export component Icon inherits Path {
+    in property <string> d;
+    in property <color> tint: Theme.text-secondary;
+    in property <length> size: 18px;
+    in property <length> thickness: 1.6px;
+    width: root.size;
+    height: root.size;
+    commands: root.d;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: root.tint;
+    stroke-width: root.thickness;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: transparent;
+}
+
+export component Label inherits Text {
+    color: Theme.text;
+    font-size: 13px;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+export component Muted inherits Text {
+    color: Theme.text-muted;
+    font-size: 12.5px;
+    wrap: word-wrap;
+}
+
+export component Title inherits Text {
+    color: Theme.text;
+    font-size: 20px;
+    font-weight: 700;
+    wrap: word-wrap;
+}
+
+export component SectionTitle inherits Text {
+    color: Theme.text-muted;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.border;
+}
+
+export component Logo inherits Image {
+    in property <length> size: 28px;
+    width: root.size;
+    height: root.size;
+    image-fit: contain;
+}
+
+// One button. `kind`: primary (one per place), secondary, ghost, danger (quiet red).
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> kind: "secondary";
+    in property <bool> enabled: true;
+    in property <bool> small;
+    in property <bool> trailing;           // the icon after the words, for a button that opens a list
+    callback clicked();
+
+    property <color> ink: root.kind == "primary" ? #ffffff : root.kind == "danger" ? Theme.danger : root.kind == "ghost" ? Theme.text-secondary : Theme.text;
+    height: root.small ? 28px : 34px;
+    horizontal-stretch: 0;
+    border-radius: root.small ? Theme.radius-sm : Theme.radius;
+    background: root.kind == "primary" ? (area.has-hover ? Theme.accent-hover : Theme.accent)
+        : root.kind == "secondary" ? (area.has-hover ? Theme.bg-muted : Theme.bg)
+        : root.kind == "danger" ? (area.has-hover ? Theme.danger-soft : transparent)
+        : (area.has-hover ? Theme.bg-emphasis : transparent);
+    border-width: focus.has-focus ? 2px : root.kind == "secondary" ? 1px : 0px;
+    border-color: focus.has-focus ? Theme.accent.with-alpha(0.55) : Theme.border-strong;
+    opacity: root.enabled ? 1 : 0.45;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: root.small ? 9px : 13px;
+        padding-right: root.small ? 9px : 13px;
+        spacing: 6px;
+        alignment: center;
+        if root.icon != "" && !root.trailing: VerticalLayout {
+            alignment: center;
+            Icon { d: root.icon; tint: root.ink; size: root.small ? 14px : 16px; }
+        }
+        Text { text: root.text; color: root.ink; font-size: root.small ? 12.5px : 13px; font-weight: 600; vertical-alignment: center; }
+        if root.icon != "" && root.trailing: VerticalLayout {
+            alignment: center;
+            Icon { d: root.icon; tint: root.ink; size: 14px; }
+        }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    focus := FocusScope {
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "\n") { root.clicked(); return accept; }
+            reject
+        }
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> active;
+    in property <length> size: 32px;
+    callback clicked();
+
+    width: root.size;
+    height: root.size;
+    border-radius: Theme.radius;
+    background: root.active || area.has-hover ? Theme.bg-muted : transparent;
+    border-width: focus.has-focus ? 2px : 0px;
+    border-color: Theme.accent.with-alpha(0.55);
+    opacity: root.enabled ? 1 : 0.4;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    Icon { d: root.icon; size: root.size < 30px ? 15px : 18px; tint: root.active ? Theme.accent : Theme.text-secondary; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+    area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    focus := FocusScope {
+        width: 0px;
+        key-pressed(event) => {
+            if (root.enabled && (event.text == " " || event.text == "\n")) { root.clicked(); return accept; }
+            reject
+        }
+    }
+}
+
+export component Switch inherits Rectangle {
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback toggled();
+
+    width: 36px;
+    height: 20px;
+    horizontal-stretch: 0;
+    border-radius: 10px;
+    background: root.checked ? Theme.accent : Theme.bg-emphasis;
+    border-width: root.checked ? 0px : 1px;
+    border-color: Theme.border-strong;
+    opacity: root.enabled ? 1 : 0.45;
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-checked: root.checked;
+    accessible-action-default => { area.flip(); }
+
+    Rectangle {
+        width: 14px;
+        height: 14px;
+        y: 3px;
+        x: root.checked ? 19px : 3px;
+        border-radius: 7px;
+        background: #ffffff;
+        drop-shadow-blur: 2px;
+        drop-shadow-color: #00000040;
+        animate x { duration: 140ms; easing: ease-out; }
+    }
+    area := TouchArea {
+        public function flip() {
+            if (root.enabled) { root.checked = !root.checked; root.toggled(); }
+        }
+        mouse-cursor: pointer;
+        clicked => { self.flip(); }
+    }
+    focus := FocusScope {
+        width: 0px;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "\n") { area.flip(); return accept; }
+            reject
+        }
+    }
+}
+
+export component Checkbox inherits Rectangle {
+    in property <bool> checked;
+    in property <string> label;
+    callback toggled(bool);
+
+    width: 18px;
+    height: 18px;
+    horizontal-stretch: 0;
+    border-radius: 5px;
+    background: root.checked ? Theme.accent : Theme.bg;
+    border-width: root.checked ? 0px : 1px;
+    border-color: Theme.border-strong;
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggled(!root.checked); }
+
+    if root.checked: Icon { d: Icons.check; size: 14px; thickness: 2.4px; tint: #ffffff; x: 2px; y: 2px; }
+    TouchArea { mouse-cursor: pointer; clicked => { root.toggled(!root.checked); } }
+}
+
+export component TextField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <bool> read-only;
+    in property <bool> numeric;
+    callback edited(string);
+
+    height: 34px;
+    horizontal-stretch: 1;
+    min-width: 80px;
+    border-radius: Theme.radius;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border-strong;
+    background: root.read-only ? Theme.bg-subtle : Theme.bg;
+    clip: true;
+
+    if input.text == "": Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.placeholder;
+        color: Theme.text-faint;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    input := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        color: Theme.text;
+        font-size: 13px;
+        vertical-alignment: center;
+        single-line: true;
+        read-only: root.read-only;
+        input-type: root.numeric ? InputType.number : InputType.text;
+        selection-background-color: Theme.accent-soft-strong;
+        selection-foreground-color: Theme.text;
+        accessible-label: root.placeholder;
+        edited => { root.edited(self.text); }
+    }
+}
+
+export component Card inherits Rectangle {
+    background: Theme.bg;
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: Theme.border;
+    VerticalLayout {
+        @children
+    }
+}
+
+export component Badge inherits Rectangle {
+    in property <string> text;
+    in property <color> ink: Theme.accent-text;
+    in property <color> fill: Theme.accent-soft;
+    height: 20px;
+    horizontal-stretch: 0;
+    background: root.fill;
+    border-radius: 10px;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text { text: root.text; font-size: 11px; font-weight: 600; color: root.ink; vertical-alignment: center; }
+    }
+}
+
+export component ProgressBar inherits Rectangle {
+    in property <float> value;
+    height: 4px;
+    border-radius: 2px;
+    background: Theme.bg-emphasis;
+    Rectangle {
+        x: 0;
+        width: max(4px, parent.width * clamp(root.value, 0, 1));
+        height: parent.height;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+}
+
+// The sign for a file: one sheet of paper told apart by colour and a small mark, and a folder. As on the web.
+export component FileIcon inherits Rectangle {
+    in property <string> kind: "other";
+    in property <length> size: 28px;
+    width: root.size;
+    height: root.size;
+    horizontal-stretch: 0;
+
+    property <color> ink: root.kind == "document" ? Theme.info : root.kind == "pdf" ? Theme.danger : root.kind == "sheet" ? Theme.success
+        : root.kind == "slides" ? Theme.orange : (root.kind == "image" || root.kind == "video" || root.kind == "audio") ? Theme.accent : Theme.text-secondary;
+
+    if root.kind == "folder": Path {
+        width: root.size; height: root.size; viewbox-width: 24; viewbox-height: 24;
+        commands: "M3 6.800A1.800 1.800 0 0 1 4.800 5h4.300c.5 0 1 .2 1.300.6l1 1.200h7.800A1.800 1.800 0 0 1 21 8.600v2H3Z";
+        fill: #8b5ad6;
+        stroke-width: 0px;
+    }
+    if root.kind == "folder": Path {
+        width: root.size; height: root.size; viewbox-width: 24; viewbox-height: 24;
+        commands: "M3 9.600h18v7.800a1.800 1.800 0 0 1-1.800 1.800H4.800A1.800 1.800 0 0 1 3 17.400Z";
+        fill: Theme.folder-front;
+        stroke-width: 0px;
+    }
+    if root.kind != "folder": Path {
+        width: root.size; height: root.size; viewbox-width: 24; viewbox-height: 24;
+        commands: "M6 2.500h7.200L19 8.300V19a2.500 2.500 0 0 1-2.5 2.500h-9A2.500 2.500 0 0 1 5 19V3.500a1 1 0 0 1 1-1Z";
+        fill: Theme.bg;
+        stroke: Theme.border-strong;
+        stroke-width: 1.2px;
+    }
+    if root.kind != "folder": Path {
+        width: root.size; height: root.size; viewbox-width: 24; viewbox-height: 24;
+        commands: "M13.200 2.500v4.300a1.500 1.500 0 0 0 1.500 1.500H19Z";
+        fill: Theme.bg-muted;
+        stroke: Theme.border-strong;
+        stroke-width: 1.2px;
+    }
+    if root.kind != "folder" && root.kind != "other": Path {
+        width: root.size; height: root.size; viewbox-width: 24; viewbox-height: 24;
+        commands: root.kind == "document" ? "M8.200 12h7.600M8.200 14.800h7.600M8.200 17.600h4.600"
+            : root.kind == "pdf" ? "M8.200 17.600c3-1 5-4.300 5-6.600 0-1.300-1.600-1.300-1.600 0 0 2.700 2.400 5.200 4.600 5.200 1.300 0 1.100-1.200-.3-1.200-2.400 0-5.200.9-7.700 2.600Z"
+            : root.kind == "sheet" ? "M8.200 11.800h7.600v6H8.200zM8.200 14.800h7.600M11.600 11.800v6"
+            : root.kind == "slides" ? "M8.200 11.800h7.600v4.400H8.200zM12 16.200v1.900"
+            : root.kind == "image" ? "M8 17.800l2.700-3.600 1.900 2.300 1.300-1.600 2.300 2.900zM14.600 11.900h.1"
+            : root.kind == "video" ? "M10.200 11.900v5.600l4.600-2.800z"
+            : root.kind == "audio" ? "M10.400 17.200v-5l4.400-.9v5M10.400 17.200a1.200 1.200 0 1 1-1.2-1.2a1.200 1.200 0 0 1 1.2 1.2M14.800 16.300a1.200 1.200 0 1 1-1.2-1.2a1.200 1.200 0 0 1 1.2 1.2"
+            : root.kind == "archive" ? "M12 10.500v1.200M12 13.300v1.200M10.800 16.200h2.400v2h-2.400z"
+            : "M10.300 12.200l-2.300 2.500 2.300 2.500M13.700 12.200l2.300 2.500-2.300 2.500";
+        fill: transparent;
+        stroke: root.ink;
+        stroke-width: 1.2px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+// The same marks the file manager shows: a green check, a turning pair of arrows, a red sign, a grey dash.
+export component StatusMark inherits Rectangle {
+    in property <string> mark;
+    in property <length> size: 16px;
+    width: root.size;
+    height: root.size;
+    horizontal-stretch: 0;
+    border-radius: root.size / 2;
+    background: root.mark == "ok" ? Theme.success : root.mark == "busy" ? Theme.accent : root.mark == "error" ? Theme.danger
+        : root.mark == "conflict" ? Theme.warning : Theme.text-faint;
+    visible: root.mark != "";
+    Icon {
+        x: root.size * 0.16; y: root.size * 0.16;
+        size: root.size * 0.68;
+        thickness: 1.7px;
+        tint: #ffffff;
+        d: root.mark == "ok" ? Icons.check : root.mark == "busy" ? Icons.sync : root.mark == "error" ? Icons.exclamation
+            : root.mark == "conflict" ? Icons.copy : root.mark == "wait" ? Icons.arrow-up : Icons.close;
+    }
+}
+
+// An icon on a soft round ground: the face of a state, a card or a welcome page.
+export component Bubble inherits Rectangle {
+    in property <string> icon;
+    in property <color> ink: Theme.accent;
+    in property <color> fill: Theme.accent-soft;
+    in property <length> size: 40px;
+    width: root.size;
+    height: root.size;
+    horizontal-stretch: 0;
+    border-radius: root.size / 2;
+    background: root.fill;
+    Icon {
+        d: root.icon;
+        tint: root.ink;
+        size: root.size * 0.52;
+        thickness: root.size > 56px ? 2px : 1.7px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+// A scrolling column with a thin bar that does not lie on the content.
+export component Scroll inherits Rectangle {
+    in-out property <length> offset <=> flick.content-y;
+    clip: true;
+    flick := Flickable {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
+        content-width: self.width;
+        content-height: max(self.height, body.preferred-height);
+        body := VerticalLayout {
+            x: 0; y: 0;
+            width: flick.width;
+            alignment: start;
+            @children
+        }
+    }
+    if flick.content-height > flick.height + 1px: Rectangle {
+        x: parent.width - 6px;
+        width: 4px;
+        border-radius: 2px;
+        background: Theme.border-strong;
+        height: max(28px, parent.height * (parent.height / flick.content-height));
+        y: (parent.height - self.height) * clamp(-flick.content-y / (flick.content-height - flick.height), 0, 1);
+    }
+}
+
+// A small list of choices that lies over the window.
+export component MenuItem inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> selected;
+    callback clicked();
+    height: 30px;
+    border-radius: Theme.radius-sm;
+    background: area.has-hover ? Theme.bg-muted : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 8px;
+        if root.icon != "": VerticalLayout { alignment: center; Icon { d: root.icon; size: 15px; } }
+        Label { text: root.text; horizontal-stretch: 1; }
+        if root.selected: VerticalLayout { alignment: center; Icon { d: Icons.check; size: 14px; tint: Theme.accent; } }
+    }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component Menu inherits Rectangle {
+    background: Theme.bg;
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: #10101838;
+    VerticalLayout {
+        padding: 5px;
+        spacing: 1px;
+        @children
+    }
+}

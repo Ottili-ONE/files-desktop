@@ -6,7 +6,7 @@ use ottili_files_core::i18n::Lang;
 use ottili_files_core::store::ActivityItem;
 use ottili_files_gui::icon::{self, Badge};
 use ottili_files_gui::view::{self, Model};
-use ottili_files_gui::{bump_text, install_text, BackupRow, DeviceRow, OnboardingWindow, PanelWindow, SettingsWindow, SpaceRow, SuggestRow};
+use ottili_files_gui::{bump_text, install_text, BackupRow, DeviceRow, FolderRow, OnboardingWindow, PanelWindow, SettingsWindow, SuggestRow};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter};
 use slint::{ComponentHandle, ModelRc, PhysicalSize, PlatformError, Rgb8Pixel, VecModel};
@@ -66,7 +66,12 @@ fn main() {
         let mut c = shared_collection();
         let mut register = |p: &Path| {
             match std::fs::read(p) {
-                Ok(bytes) => { c.register_fonts(fontique::Blob::new(std::sync::Arc::new(bytes)), None); true }
+                Ok(bytes) => {
+                    // The same family for every weight: it is what "the font of the system" means here.
+                    let ids: Vec<_> = c.register_fonts(fontique::Blob::new(std::sync::Arc::new(bytes)), None).into_iter().map(|(id, _)| id).collect();
+                    for family in [fontique::GenericFamily::SansSerif, fontique::GenericFamily::SystemUi] { c.append_generic_families(family, ids.iter().copied()); }
+                    true
+                }
                 Err(_) => false,
             }
         };
@@ -104,116 +109,141 @@ fn main() {
     let shared = Rc::new(Cell::new(lang));
     let mark = icon::image(128, Badge::None);
     let now = 1_000_000;
+    let de = lang.code() == "de";
+    let say = |german: &'static str, english: &'static str| if de { german } else { english };
 
-    // first run — the sign-in screen (step 1) holds the only animated widget in the app,
-    // the indeterminate ProgressIndicator, and its phase follows the wall clock, so
-    // onboarding-1.png is not byte-stable between runs. Every other screen is.
-    for step in 0..=4 {
+    // ------------------------------------------------------------------------------------------- first run
+    let onboarding = |name: &str, set: &dyn Fn(&OnboardingWindow)| {
         let w = OnboardingWindow::new().unwrap();
         install_text!(w, shared); bump_text!(w, 1);
         w.set_mark(mark.clone());
-        w.set_step(step);
         w.set_folder("/home/anna/Ottili Files".into());
         w.set_backup_hint(lang.tf("backup_where", &[("path", "Computer backups/Anna's laptop")]).into());
         w.set_suggestions(ModelRc::new(VecModel::from(vec![
-            SuggestRow { name: lang.t("backup_name_desktop").into(), path: "/home/anna/Desktop".into(), checked: true },
-            SuggestRow { name: lang.t("backup_name_documents").into(), path: "/home/anna/Documents".into(), checked: true },
-            SuggestRow { name: lang.t("backup_name_pictures").into(), path: "/home/anna/Pictures".into(), checked: false },
+            SuggestRow { name: lang.t("backup_name_desktop").into(), path: "/home/anna/Desktop".into(), checked: true, icon: "desktop".into() },
+            SuggestRow { name: lang.t("backup_name_documents").into(), path: "/home/anna/Documents".into(), checked: true, icon: "documents".into() },
+            SuggestRow { name: lang.t("backup_name_pictures").into(), path: "/home/anna/Pictures".into(), checked: false, icon: "pictures".into() },
         ])));
-        if step == 1 {
-            w.set_signin(1);
-            w.set_signin_url("https://files.ottili.one/desktop/authorize?client_id=ottili-files&state=9b2f".into());
-        }
-        shoot(&w, 520, 600, &out.join(format!("onboarding-{step}.png")));
+        set(&w);
+        shoot(&w, 520, 640, &out.join(format!("onboarding-{name}.png")));
+    };
+    for step in 0..=4 {
+        onboarding(&step.to_string(), &|w| {
+            w.set_step(step);
+            if step == 1 {
+                w.set_signin(1);
+                w.set_signin_url("https://files.ottili.one/desktop/authorize?client_id=ottili-files&state=9b2f".into());
+            }
+        });
     }
-    {
-        let w = OnboardingWindow::new().unwrap();
-        install_text!(w, shared); bump_text!(w, 1);
-        w.set_mark(mark.clone()); w.set_staging(true); w.set_step(1); w.set_signin(2);
-        w.set_signin_error(lang.t("signin_timeout").into());
-        shoot(&w, 520, 600, &out.join("onboarding-1-failed-staging.png"));
-    }
+    onboarding("1-failed-staging", &|w| { w.set_staging(true); w.set_step(1); w.set_signin(2); w.set_signin_error(lang.t("signin_timeout").into()); });
+    onboarding("2-error", &|w| { w.set_step(2); w.set_folder("Ottili".into()); w.set_folder_error(lang.t("folder_err_invalid").into()); });
 
-    // the panel in its states
+    // ------------------------------------------------------------------------------------------- the panel
     let activity = vec![
-        item("uploaded", "Private/Reports/Quarterly report.pdf", "", true, 20),
-        item("downloaded", "Ottili GmbH/Contracts/Supplier contract 2027.docx", "", true, 95),
-        item("conflict", "Private/Notes/Ideas.txt", "Ideas (conflict copy, Anna's laptop).txt", true, 600),
-        item("skipped", "Private/Video/Holiday.mov", "too_large", true, 3600),
-        item("error", "Private/Budget.xlsx", "offline", false, 7200),
+        item("uploaded", "Privat/Berichte/Quartalsbericht Q4.pdf", "", true, 20),
+        item("downloaded", "Ottili GmbH/Verträge/Liefervertrag mit der Bäckerei Müller und Söhne 2027.docx", "", true, 95),
+        item("moved", "Privat/Fotos/Sommerfest.jpg", "", true, 700),
+        item("skipped", "Privat/Videos/Urlaub.mov", "too_large", true, 3600),
+        item("deleted-local", "Ottili GmbH/Alt/Entwurf.pptx", "", true, 5400),
+        item("uploaded", "Privat/Budget.xlsx", "", true, 7200),
+        item("folder", "Privat/Projekte", "", true, 90000),
     ];
+    let conflict = ActivityItem { id: 7, ..item("conflict", "Privat/Notizen/Ideen.txt", say("Ideen (Konfliktkopie, Annas Laptop).txt", "Ideas (conflict copy, Anna's laptop).txt"), true, 600) };
+    let with_conflict: Vec<ActivityItem> = std::iter::once(conflict).chain(activity.clone()).collect();
     let quota = Quota { used_bytes: 1_300_000_000, soft_limit_bytes: 0, hard_limit_bytes: 5_000_000_000, max_file_bytes: 0, state: "ok".into() };
+    let full_quota = Quota { used_bytes: 5_000_000_000, ..quota.clone() };
     let now_file = |path: &str, work, state| FileNow { path: path.into(), work, state };
     let files = vec![
-        now_file("Private/Reports/Quarterly report.pdf", FileWork::Upload, FileState::Running { done: 18_400_000, total: 41_000_000 }),
-        now_file("Ottili GmbH/Contracts/Offer.docx", FileWork::Download, FileState::Waiting),
-        now_file("Private/Archive/Scans.zip", FileWork::Upload, FileState::Failed("why_quota")),
+        now_file("Privat/Berichte/Quartalsbericht Q4.pdf", FileWork::Upload, FileState::Running { done: 18_400_000, total: 41_000_000 }),
+        now_file("Ottili GmbH/Verträge/Angebot.docx", FileWork::Download, FileState::Waiting),
+        now_file("Privat/Archiv/Scans.zip", FileWork::Upload, FileState::Waiting),
     ];
+    let base = Model { root: "/home/anna/Ottili Files".into(), quota: Some(quota.clone()), activity: activity.clone(), ..Model::default() };
+    let idle = Status::Idle { last_sync: Some(now - 300) };
     let states: Vec<(&str, Model)> = vec![
-        ("disk-full", Model { status: Status::DiskFull, files: vec![now_file("Ottili GmbH/Video/Trade fair.mp4", FileWork::Download, FileState::Failed("why_full"))], activity: activity.clone(), ..Model::default() }),
-        ("ok", Model { status: Status::Idle { last_sync: Some(now - 300) }, quota: Some(quota.clone()), activity: activity.clone(), ..Model::default() }),
-        ("syncing", Model { status: Status::Syncing { done: 3, total: 12, current: "Private/Reports/Quarterly report.pdf".into() }, quota: Some(quota.clone()), activity: activity.clone(), files: files.clone(), more: 9, ..Model::default() }),
-        ("paused", Model { status: Status::Paused, quota: Some(quota.clone()), activity: activity.clone(), ..Model::default() }),
-        ("offline", Model { status: Status::Offline, quota: Some(quota.clone()), activity: activity.clone(), ..Model::default() }),
-        ("signed-out", Model { status: Status::SignedOut, activity: vec![], ..Model::default() }),
-        ("held", Model { status: Status::Attention { detail: String::new() }, held: 214, quota: Some(quota.clone()), activity: activity.clone(), ..Model::default() }),
-        ("empty", Model { status: Status::Idle { last_sync: None }, ..Model::default() }),
+        ("ok", Model { status: idle.clone(), ..base.clone() }),
+        ("syncing", Model { status: Status::Syncing { done: 3, total: 12, current: "Privat/Berichte/Quartalsbericht Q4.pdf".into() }, files: files.clone(), more: 9, ..base.clone() }),
+        ("paused", Model { status: Status::Paused, paused_until: Some(now + 7200), ..base.clone() }),
+        ("offline", Model { status: Status::Offline, ..base.clone() }),
+        ("signed-out", Model { status: Status::SignedOut, ..base.clone() }),
+        ("disk-full", Model { status: Status::DiskFull, files: vec![now_file("Ottili GmbH/Video/Messe.mp4", FileWork::Download, FileState::Failed("why_full"))], ..base.clone() }),
+        ("held", Model { status: Status::Attention { detail: String::new() }, held: 214, ..base.clone() }),
+        ("conflict", Model { status: idle.clone(), activity: with_conflict, ..base.clone() }),
+        ("errors", Model { status: Status::Attention { detail: "why_busy".into() }, files: vec![
+            now_file("Privat/Buchhaltung/Umsatz 2026.xlsx", FileWork::Upload, FileState::Failed("why_busy")),
+            now_file("Ottili GmbH/Recht/Mietvertrag.pdf", FileWork::Upload, FileState::Failed("why_read_only")),
+        ], ..base.clone() }),
+        ("quota", Model { status: Status::Attention { detail: "why_quota".into() }, quota: Some(full_quota), files: vec![now_file("Privat/Archiv/Scans.zip", FileWork::Upload, FileState::Failed("why_quota"))], ..base.clone() }),
+        ("folder-missing", Model { status: Status::Attention { detail: "why_folder_missing".into() }, activity: vec![], quota: None, ..base.clone() }),
+        ("backup-account", Model { status: idle.clone(), backup_switched_off: true, ..base.clone() }),
+        ("empty", Model { status: Status::Idle { last_sync: None }, activity: vec![], ..base.clone() }),
     ];
-    for (name, m) in &states {
+    let panel = |name: &str, m: &Model, set: &dyn Fn(&PanelWindow)| {
         let w = PanelWindow::new().unwrap();
         install_text!(w, shared); bump_text!(w, 1);
         w.set_mark(mark.clone());
         view::fill_panel(&w, m, &lang, false, now);
-        shoot(&w, 380, 580, &out.join(format!("panel-{name}.png")));
-    }
-    {
-        let w = PanelWindow::new().unwrap();
-        install_text!(w, shared); bump_text!(w, 1);
-        w.set_mark(mark.clone());
-        view::fill_panel(&w, &states[0].1, &lang, true, now);
-        shoot(&w, 380, 580, &out.join("panel-ok-staging.png"));
-    }
+        set(&w);
+        shoot(&w, 380, 620, &out.join(format!("panel-{name}.png")));
+    };
+    for (name, m) in &states { panel(name, m, &|_| {}); }
+    panel("pause-menu", &states[0].1, &|w| w.set_pause_menu(true));
+    panel("hover", &states[0].1, &|w| w.set_hover_row(1));
+    panel("staging", &states[0].1, &|w| w.set_staging(true));
 
-    // settings
-    for tab in 0..=4 {
+    // ------------------------------------------------------------------------------------------- settings
+    let settings = |name: &str, tab: i32, set: &dyn Fn(&SettingsWindow)| {
         let w = SettingsWindow::new().unwrap();
         install_text!(w, shared); bump_text!(w, 1);
         w.set_mark(mark.clone());
         w.set_tab(tab);
         w.set_signed_in(true);
+        w.set_rename_supported(true);
         w.set_account_line(format!("{} · Anna's laptop", lang.t("account_signed_in")).into());
+        let device = |id: &str, name: &str, os: &str, seen: String, current: bool, desktop: bool| DeviceRow { id: id.into(), name: name.into(), os: os.into(), seen: seen.into(), current, desktop };
         w.set_devices(ModelRc::new(VecModel::from(vec![
-            DeviceRow { id: "1".into(), name: "Anna's laptop".into(), os: "linux".into(), seen: lang.t("time_just_now").into(), current: true },
-            DeviceRow { id: "2".into(), name: "Office PC".into(), os: "windows".into(), seen: lang.tf("time_days", &[("n", "2")]).into(), current: false },
-            DeviceRow { id: "3".into(), name: "MacBook Air".into(), os: "macos".into(), seen: lang.tf("time_hours", &[("n", "5")]).into(), current: false },
+            device("1", "Anna's laptop", "Linux", lang.t("time_just_now"), true, false),
+            device("2", "Büro-PC", "Windows", lang.tf("time_days", &[("n", "2")]), false, true),
+            device("3", "MacBook Air", "macOS", lang.tf("time_hours", &[("n", "5")]), false, false),
         ])));
         w.set_sync_folder("/home/anna/Ottili Files".into());
-        w.set_spaces(ModelRc::new(VecModel::from(vec![
-            SpaceRow { id: "p".into(), name: lang.t("sync_space_private").into(), included: true },
-            SpaceRow { id: "c".into(), name: "Ottili GmbH".into(), included: true },
-            SpaceRow { id: "t".into(), name: "Marketing".into(), included: false },
+        let folder = |id: &str, name: &str, depth: i32, checked: bool, expandable: bool, expanded: bool| FolderRow { id: id.into(), name: name.into(), depth, checked, expandable, expanded };
+        w.set_folders(ModelRc::new(VecModel::from(vec![
+            folder("p", &lang.t("sync_space_private"), 0, true, true, true),
+            folder("p1", say("Berichte", "Reports"), 1, true, false, false),
+            folder("p2", say("Fotos", "Photos"), 1, false, true, false),
+            folder("p3", say("Projekte", "Projects"), 1, true, true, true),
+            folder("p31", "Website", 2, true, false, false),
+            folder("c", "Ottili GmbH", 0, true, true, false),
+            folder("t", "Marketing", 0, false, true, false),
         ])));
-        let last = lang.tf("backup_last", &[("time", &lang.t("time_just_now"))]);
+        let backup = |id: &str, name: String, path: &str, icon: &str, enabled: bool, keep: bool, state: String, tone: &str, custom: bool| BackupRow {
+            id: id.into(), name: name.into(), path: path.into(), icon: icon.into(), enabled, keep_deleted: keep, state: state.into(), tone: tone.into(), custom };
+        let ago = lang.tf("time_minutes", &[("n", "3")]);
         w.set_backups(ModelRc::new(VecModel::from(vec![
-            BackupRow { id: "a".into(), name: lang.t("backup_name_documents").into(), path: "/home/anna/Documents".into(), enabled: true, keep_deleted: true, last: last.into() },
-            BackupRow { id: "b".into(), name: lang.t("backup_name_pictures").into(), path: "/home/anna/Pictures".into(), enabled: true, keep_deleted: false, last: "".into() },
+            backup("a", lang.t("backup_name_desktop"), "/home/anna/Desktop", "desktop", true, true, lang.t("backup_state_running"), "busy", false),
+            backup("b", lang.t("backup_name_documents"), "/home/anna/Documents", "documents", true, true, lang.tf("backup_state_ok_saved", &[("time", &ago), ("saved", &lang.tf("time_hours", &[("n", "2")]))]), "ok", false),
+            backup("", lang.t("backup_name_pictures"), "/home/anna/Pictures", "pictures", false, true, String::new(), "off", false),
+            backup("d", "Kanzlei Scans".into(), "/mnt/scanner/Kanzlei Scans", "folder", true, false, lang.t("backup_state_missing"), "problem", true),
         ])));
         w.set_backup_where(lang.tf("backup_where", &[("path", "Computer backups/Anna's laptop")]).into());
         let mut names: Vec<slint::SharedString> = vec![lang.t("general_language_system").into()];
         names.extend(ottili_files_core::i18n::languages().into_iter().map(|(_, n)| slint::SharedString::from(n)));
         w.set_languages(ModelRc::new(VecModel::from(names)));
         w.set_autostart(true); w.set_notifications(true);
+        w.set_marks_supported(true); w.set_marks_on(true); w.set_marks_note(lang.tf("marks_note_ready", &[("manager", "Nautilus")]).into());
         w.set_server("https://files.ottili.one".into());
         w.set_version(lang.tf("advanced_version", &[("version", env!("CARGO_PKG_VERSION"))]).into());
-        shoot(&w, 760, 580, &out.join(format!("settings-{tab}.png")));
-    }
-    {
-        let w = SettingsWindow::new().unwrap();
-        install_text!(w, shared); bump_text!(w, 1);
-        w.set_mark(mark.clone()); w.set_tab(1);
-        w.set_backups(ModelRc::new(VecModel::from(Vec::<BackupRow>::new())));
-        w.set_tab(2);
-        shoot(&w, 760, 580, &out.join("settings-backup-empty.png"));
-    }
+        set(&w);
+        shoot(&w, 800, if tab == 2 || tab == 3 { 760 } else { 620 }, &out.join(format!("settings-{name}.png")));
+    };
+    for tab in 0..=4 { settings(&tab.to_string(), tab, &|_| {}); }
+    settings("0-rename", 0, &|w| { w.set_renaming_id("2".into()); w.set_rename_text("Büro-PC".into()); });
+    settings("0-remove", 0, &|w| w.set_removing_id("2".into()));
+    settings("0-signed-out", 0, &|w| { w.set_signed_in(false); w.set_account_line(lang.t("account_signed_out").into()); w.set_devices(ModelRc::new(VecModel::from(Vec::<DeviceRow>::new()))); });
+    settings("1-loading", 1, &|w| { w.set_folders(ModelRc::new(VecModel::from(Vec::<FolderRow>::new()))); w.set_folders_note(lang.t("sync_loading").into()); });
+    settings("2-window", 2, &|_| {});
+    settings("3-language", 3, &|w| w.set_language_open(true));
     println!("{}", out.display());
 }

@@ -1,4 +1,5 @@
 //! Mistakes the simulator found, each told again as a story.
+use ottili_files_sync::Event;
 
 use ottili_files_sim::story::Story;
 use ottili_files_sync::Command;
@@ -207,4 +208,75 @@ fn something_moved_into_a_folder_this_computer_should_not_have() {
     story.skip(1, "archive", false);
     story.rest();
     assert_eq!(story.disk(1), story.server());
+}
+
+/// Unticking a large folder is a choice, not an accident: nothing is asked, nothing on the server is touched, and
+/// what was written there and not sent yet goes up first.
+#[test]
+fn a_large_folder_that_is_unticked_leaves_without_a_question_and_loses_nothing() {
+    let mut story = Story::new(2, |n, config| { config.folds = n == 1; config.brake_files = 3; config.brake_share = 10; });
+    story.folder(0, "big");
+    story.folder(0, "other");
+    let old: Vec<_> = (0..12).map(|n| story.write(0, &format!("big/f{n}"))).collect();
+    story.rest();
+    // Not sent yet when the folder is unticked.
+    let fresh = story.write(1, "big/fresh");
+    let changed = story.write(1, "big/f0");
+    story.skip(1, "big", true);
+    story.rest();
+    assert_eq!(story.status(1).asked, None);
+    assert_eq!(story.disk(1), ["other"]);
+    assert!(story.is_on_server(fresh) && story.is_on_server(changed));
+    assert!(old[1..].iter().all(|one| story.is_on_server(*one)));
+    story.skip(1, "big", false);
+    story.rest();
+    assert_eq!(story.disk(1), story.server());
+}
+
+/// The marks of the file manager: a check only for what is the same on both sides.
+#[test]
+fn what_is_shown_next_to_a_file_follows_what_happens_to_it() {
+    use ottili_files_sync::PathState::{Excluded, Pending, Problem, Synced};
+    let mut story = two();
+    story.folder(0, "work");
+    story.write(0, "work/a");
+    story.rest();
+    assert_eq!((story.look(0, "work/a"), story.look(0, "work"), story.look(1, "work/a")), (Synced, Synced, Synced));
+    assert_eq!(story.look(0, "work/nothing-of-this-name"), Pending, "what was not noticed yet has no check");
+    assert_eq!(story.look(0, "work/draft.part"), Excluded);
+
+    // Changed while offline: the file and its folder wait, others keep their check.
+    story.write(0, "other");
+    story.rest();
+    story.online(0, false);
+    story.write(0, "work/a");
+    story.tell(0, Event::NoticesLost);
+    story.work(0, 40);
+    assert_eq!((story.look(0, "work/a"), story.look(0, "work"), story.look(0, "other")), (Pending, Pending, Synced));
+    story.online(0, true);
+    story.rest();
+    assert_eq!(story.look(0, "work/a"), Synced);
+
+    // It may no longer be written there: a sign instead of a check, also on the folder around it.
+    story.lock("work/a", true);
+    story.write(0, "work/a");
+    story.tell(0, Event::NoticesLost);
+    for _ in 0..2_000 { story.work(0, 1); if story.look(0, "work/a") == Problem { break; } }
+    assert_eq!((story.look(0, "work/a"), story.look(0, "work")), (Problem, Problem));
+}
+
+/// Without its memory, a computer finds the folders it already has again. The folder of a space once stayed
+/// "read only" for ever because it was already there, and nothing was synced any more.
+#[test]
+fn without_its_memory_a_computer_takes_up_the_folders_it_already_has() {
+    let mut story = two();
+    story.folder(0, "work");
+    let a = story.write(0, "work/a");
+    story.rest();
+    story.forget(1);
+    let fresh = story.write(1, "work/fresh");
+    story.rest();
+    assert_eq!(story.disk(1), story.server(), "nothing is doubled or left behind");
+    assert!(story.is_on_server(a) && story.is_on_server(fresh));
+    assert!(story.status(1).problems.is_empty());
 }

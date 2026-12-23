@@ -1,0 +1,300 @@
+// The small window next to the clock: what is going on, what needs a person, and the files last touched.
+import { Palette } from "std-widgets.slint";
+import { Tr, Theme, Icons } from "theme.slint";
+import { Label, Muted, SectionTitle, Divider, Logo, Button, IconButton, Icon, Badge, Bubble, ProgressBar, FileIcon, StatusMark, Scroll, Menu, MenuItem } from "widgets.slint";
+
+// One file or folder. `mark`: ok | busy | wait | error | conflict | gone | "". `progress` below 0: no bar.
+export struct FileRow { name: string, detail: string, kind: string, mark: string, progress: float, ok: bool, path: string, openable: bool }
+// Something a person has to look at. `tone`: warn | danger | info. An empty button text: no button.
+export struct NoticeRow { id: string, tone: string, title: string, body: string, primary: string, secondary: string }
+
+component FileLine inherits Rectangle {
+    in property <FileRow> file;
+    in property <bool> forced;
+    callback show();
+    callback web();
+    property <bool> raised: (area.has-hover || root.forced) && root.file.openable;
+    height: root.file.progress >= 0 ? 60px : root.file.ok ? 50px : 66px;
+
+    area := TouchArea {
+        clicked => { if (root.file.openable) { root.show(); } }
+        Rectangle {
+            x: 8px;
+            width: parent.width - 16px;
+            border-radius: Theme.radius;
+            background: root.raised ? Theme.bg-muted : transparent;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 6px;
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    width: 32px;
+                    Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        FileIcon { kind: root.file.kind; size: 32px; }
+                        Rectangle {
+                            x: 18px; y: 18px; width: 16px; height: 16px;
+                            border-radius: 8px;
+                            background: root.file.mark == "" ? transparent : #ffffff;
+                            StatusMark { x: 1.5px; y: 1.5px; size: 13px; mark: root.file.mark; }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Label { text: root.file.name; font-weight: 500; }
+                    Text { text: root.file.detail; font-size: 12px; color: root.file.ok ? Theme.text-muted : Theme.danger; overflow: elide; wrap: root.file.ok ? no-wrap : word-wrap; max-height: root.file.ok ? 18px : 32px; }
+                    if root.file.progress >= 0: Rectangle {
+                        height: 7px;
+                        ProgressBar { y: 3px; width: parent.width; value: root.file.progress; }
+                    }
+                }
+                if root.raised: HorizontalLayout {
+                    alignment: end;
+                    VerticalLayout { alignment: center; IconButton { size: 28px; icon: Icons.folder-open; label: Tr.t("action_show_in_folder"); clicked => { root.show(); } } }
+                    VerticalLayout { alignment: center; IconButton { size: 28px; icon: Icons.globe; label: Tr.t("action_open_web"); clicked => { root.web(); } } }
+                }
+            }
+        }
+    }
+}
+
+component FooterButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    callback clicked();
+    height: 54px;
+    horizontal-stretch: 1;
+    background: area.has-hover ? Theme.bg-muted : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    VerticalLayout {
+        alignment: center;
+        spacing: 4px;
+        HorizontalLayout { alignment: center; Icon { d: root.icon; size: 19px; } }
+        Text { text: root.text; font-size: 11.5px; color: Theme.text-secondary; horizontal-alignment: center; overflow: elide; }
+    }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component NoticeCard inherits Rectangle {
+    in property <NoticeRow> notice;
+    callback primary();
+    callback secondary();
+    property <color> ink: root.notice.tone == "danger" ? Theme.danger : root.notice.tone == "info" ? Theme.info : Theme.warning;
+    background: root.notice.tone == "danger" ? Theme.danger-soft : root.notice.tone == "info" ? Theme.info-soft : Theme.warning-soft;
+    border-radius: Theme.radius-lg;
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: start;
+            Icon { d: root.notice.tone == "info" ? Icons.copy : Icons.alert; tint: root.ink; size: 18px; }
+        }
+        VerticalLayout {
+            spacing: 4px;
+            horizontal-stretch: 1;
+            Text { text: root.notice.title; font-size: 13px; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+            if root.notice.body != "": Text { text: root.notice.body; font-size: 12.5px; color: Theme.text-secondary; wrap: word-wrap; }
+            if root.notice.primary != "": Rectangle {
+                height: 36px;
+                HorizontalLayout {
+                    y: 8px;
+                    height: 28px;
+                    spacing: 6px;
+                    alignment: start;
+                    Button { small: true; kind: "primary"; text: root.notice.primary; clicked => { root.primary(); } }
+                    if root.notice.secondary != "": Button { small: true; text: root.notice.secondary; clicked => { root.secondary(); } }
+                }
+            }
+        }
+    }
+}
+
+export component PanelWindow inherits Window {
+    init => { Palette.color-scheme = ColorScheme.light; }
+    title: Tr.t("app_name");
+    icon: root.mark;
+    preferred-width: 380px;
+    preferred-height: 620px;
+    min-width: 360px;
+    min-height: 520px;
+    background: Theme.bg;
+
+    in property <image> mark;
+    in property <bool> staging;
+    in property <string> state: "ok";      // ok | busy | warn | off
+    in property <string> face: "ok";       // ok | sync | pause | offline | user | alert | disk
+    in property <string> headline;
+    in property <string> subline;
+    in property <float> progress: -1;      // < 0: no bar
+    in property <bool> paused;
+    in property <bool> signed_out;
+    in property <int> held;
+    in property <[NoticeRow]> notices;
+    in property <[FileRow]> files;         // not done yet
+    in property <string> files_more;       // "and 12 more", or nothing
+    in property <[FileRow]> activity;
+    in property <string> quota_text;
+    in property <float> quota_fraction: 0;
+    in property <bool> has_quota;
+    in-out property <bool> pause_menu;
+    in property <int> hover_row: -1;       // only for pictures of the window: the activity row under the pointer
+
+    callback open_folder();
+    callback open_web();
+    callback sync_now();
+    callback resume();
+    callback pause_for(int);               // hours; 0 = until the person resumes
+    callback open_settings();
+    callback sign_in();
+    callback quit();
+    callback confirm_deletions();
+    callback keep_files();
+    callback notice_action(string, bool);  // the id of the notice, true = its first button
+    callback show_file(string);
+    callback web_file(string);
+
+    VerticalLayout {
+        // ------------------------------------------------------------ header
+        HorizontalLayout {
+            height: 52px;
+            padding-left: 16px;
+            padding-right: 8px;
+            spacing: 8px;
+            VerticalLayout { alignment: center; Logo { source: root.mark; size: 24px; } }
+            Label { text: Tr.t("app_name"); font-size: 14px; font-weight: 700; horizontal-stretch: 0; }
+            if root.staging: VerticalLayout { alignment: center; Badge { text: Tr.t("staging_badge"); ink: Theme.warning; fill: Theme.warning-soft; } }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout { alignment: center; IconButton {
+                icon: root.paused ? Icons.play : Icons.pause;
+                label: root.paused ? Tr.t("action_resume") : Tr.t("action_pause");
+                enabled: !root.signed_out;
+                active: root.pause_menu;
+                clicked => { if (root.paused) { root.resume(); } else { root.pause_menu = !root.pause_menu; } }
+            } }
+            VerticalLayout { alignment: center; IconButton { icon: Icons.sync; label: Tr.t("action_sync_now"); enabled: !root.signed_out && !root.paused; clicked => { root.sync_now(); } } }
+            VerticalLayout { alignment: center; IconButton { icon: Icons.settings; label: Tr.t("action_settings"); clicked => { root.open_settings(); } } }
+        }
+        Divider { }
+
+        // ------------------------------------------------------------ what is happening
+        VerticalLayout {
+            vertical-stretch: 0;
+            padding: 16px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: start;
+                    Bubble {
+                        size: 44px;
+                        icon: root.face == "ok" ? Icons.check : root.face == "sync" ? Icons.sync : root.face == "pause" ? Icons.pause : root.face == "offline" ? Icons.cloud-off
+                            : root.face == "user" ? Icons.user : root.face == "disk" ? Icons.disk : Icons.alert;
+                        ink: root.state == "ok" ? Theme.success : root.state == "busy" ? Theme.accent : root.state == "warn" ? Theme.warning : Theme.text-secondary;
+                        fill: root.state == "ok" ? Theme.success-soft : root.state == "busy" ? Theme.accent-soft : root.state == "warn" ? Theme.warning-soft : Theme.bg-muted;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 3px;
+                    horizontal-stretch: 1;
+                    Text { text: root.headline; font-size: 15px; font-weight: 700; color: Theme.text; wrap: word-wrap; }
+                    if root.subline != "": Muted { text: root.subline; }
+                }
+            }
+            if root.progress >= 0: ProgressBar { value: root.progress; }
+            if root.signed_out: Button { kind: "primary"; text: Tr.t("action_sign_in"); icon: Icons.user; clicked => { root.sign_in(); } }
+            if root.paused && !root.signed_out: Button { kind: "primary"; text: Tr.t("action_resume"); icon: Icons.play; clicked => { root.resume(); } }
+        }
+
+        // ------------------------------------------------------------ what needs a person
+        if root.notices.length > 0: VerticalLayout {
+            vertical-stretch: 0;
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-bottom: 12px;
+            spacing: 8px;
+            for n in root.notices: NoticeCard {
+                notice: n;
+                primary => { if (n.id == "held") { root.keep_files(); } else { root.notice_action(n.id, true); } }
+                secondary => { if (n.id == "held") { root.confirm_deletions(); } else { root.notice_action(n.id, false); } }
+            }
+        }
+        Divider { }
+
+        // ------------------------------------------------------------ the files
+        if root.files.length == 0 && root.activity.length == 0: VerticalLayout {
+            vertical-stretch: 1;
+            alignment: center;
+            padding: 32px;
+            spacing: 10px;
+            HorizontalLayout { alignment: center; Bubble { size: 56px; icon: Icons.document; } }
+            Text { text: root.signed_out ? Tr.t("empty_signed_out_title") : Tr.t("empty_title"); font-size: 14px; font-weight: 600; color: Theme.text; horizontal-alignment: center; wrap: word-wrap; }
+            Muted { text: root.signed_out ? Tr.t("empty_signed_out_body") : Tr.t("activity_empty"); horizontal-alignment: center; }
+        }
+        if root.files.length > 0 || root.activity.length > 0: Scroll {
+            vertical-stretch: 1;
+            preferred-height: 2000px;
+            min-height: 60px;
+            VerticalLayout {
+                padding-top: 6px;
+                padding-bottom: 8px;
+                if root.files.length > 0: HorizontalLayout {
+                    padding-left: 16px; padding-top: 6px; padding-bottom: 4px;
+                    SectionTitle { text: Tr.t("files_title"); }
+                }
+                for f in root.files: FileLine { file: f; show => { root.show_file(f.path); } web => { root.web_file(f.path); } }
+                if root.files_more != "": HorizontalLayout { padding-left: 60px; padding-top: 2px; padding-bottom: 6px; Muted { text: root.files_more; } }
+                if root.activity.length > 0: HorizontalLayout {
+                    padding-left: 16px; padding-top: 8px; padding-bottom: 4px;
+                    SectionTitle { text: Tr.t("activity_title"); }
+                }
+                for a[i] in root.activity: FileLine { file: a; forced: i == root.hover_row; show => { root.show_file(a.path); } web => { root.web_file(a.path); } }
+            }
+        }
+
+        // ------------------------------------------------------------ space and places
+        if root.has_quota: VerticalLayout {
+            vertical-stretch: 0;
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 8px;
+            padding-bottom: 10px;
+            spacing: 6px;
+            ProgressBar { value: root.quota_fraction; }
+            Muted { text: root.quota_text; font-size: 11.5px; }
+        }
+        Divider { }
+        Rectangle {
+            height: 54px;
+            background: Theme.bg-subtle;
+            HorizontalLayout {
+                FooterButton { icon: Icons.folder; text: Tr.t("action_open_folder"); clicked => { root.open_folder(); } }
+                FooterButton { icon: Icons.globe; text: Tr.t("action_open_web"); clicked => { root.open_web(); } }
+                FooterButton { icon: Icons.settings; text: Tr.t("action_settings"); clicked => { root.open_settings(); } }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ pause for how long
+    if root.pause_menu: TouchArea {
+        clicked => { root.pause_menu = false; }
+    }
+    if root.pause_menu: Menu {
+        x: root.width - self.width - 56px;
+        y: 46px;
+        width: 210px;
+        height: 163px;
+        HorizontalLayout { padding-left: 9px; padding-top: 5px; padding-bottom: 3px; SectionTitle { text: Tr.t("action_pause"); } }
+        MenuItem { text: Tr.t("pause_2h"); clicked => { root.pause_menu = false; root.pause_for(2); } }
+        MenuItem { text: Tr.t("pause_8h"); clicked => { root.pause_menu = false; root.pause_for(8); } }
+        MenuItem { text: Tr.t("pause_24h"); clicked => { root.pause_menu = false; root.pause_for(24); } }
+        MenuItem { text: Tr.t("pause_forever"); clicked => { root.pause_menu = false; root.pause_for(0); } }
+    }
+}
