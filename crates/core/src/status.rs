@@ -10,8 +10,6 @@ use crate::scan::mtime_ns;
 use crate::store::Store;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
-#[cfg(unix)]
-use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mark {
@@ -50,14 +48,20 @@ pub struct BackupPlace {
     pub path: PathBuf,
 }
 
+/// To ask the running mirror. Windows mirrors with the older engine, which cannot be asked.
+#[cfg(unix)]
+pub type Mirror = ottili_files_client::run::Handle;
+#[cfg(not(unix))]
+#[derive(Clone)]
+pub struct Mirror;
+
 #[derive(Default)]
 struct Shared {
     /// Somebody is signed in and the folders are looked after.
     active: bool,
     web: String,
     root: PathBuf,
-    #[cfg(unix)]
-    mirror: Option<ottili_files_client::run::Handle>,
+    mirror: Option<Mirror>,
     backups: Vec<BackupPlace>,
     state_db: PathBuf,
     ignore: Vec<String>,
@@ -102,20 +106,14 @@ impl Board {
 
     /// These folders are looked after from now on. `root` is the mirrored one as the file manager knows it, and
     /// `mirror` the one that knows about its files.
-    #[cfg(unix)]
-    pub fn looking_after(&self, mirror: Option<ottili_files_client::run::Handle>, root: PathBuf, web: String, state_db: PathBuf, backups: Vec<BackupPlace>, ignore: Vec<String>) {
+    pub fn looking_after(&self, mirror: Option<Mirror>, root: PathBuf, web: String, state_db: PathBuf, backups: Vec<BackupPlace>, ignore: Vec<String>) {
         *self.shared() = Shared { active: true, web, root, mirror, backups, state_db, ignore };
     }
 
     /// Nothing is mirrored any more.
     pub fn clear(&self) { *self.shared() = Shared::default(); }
 
-    #[cfg(not(unix))]
-    pub fn lookup(&self, paths: &[PathBuf]) -> Vec<Info> { paths.iter().map(|_| NOTHING).collect() }
-
-    #[cfg(unix)]
     pub fn lookup(&self, paths: &[PathBuf]) -> Vec<Info> {
-        use ottili_files_client::run::PathState;
         // Nothing is held while the mirror is asked.
         let (active, web, root, mirror, backups, state_db, ignore) = {
             let s = self.shared();
@@ -123,21 +121,7 @@ impl Board {
         };
         let mut all = vec![NOTHING; paths.len()];
         if !active { return all; }
-
-        let real = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
-        let mirrored: Vec<(usize, PathBuf)> = paths.iter().enumerate()
-            .filter_map(|(i, p)| below(p, &root).or_else(|| below(p, &real)).map(|rest| (i, rest)))
-            .collect();
-        if let Some(mirror) = mirror.filter(|_| !mirrored.is_empty()) {
-            let asked = mirrored.iter().map(|(_, rest)| rest.clone()).collect();
-            if let Some(found) = mirror.look_up(asked, Duration::from_secs(2)) {
-                for ((i, _), looked) in mirrored.iter().zip(found) {
-                    let mark = match looked.state { PathState::Synced => Mark::Synced, PathState::Pending => Mark::Syncing, PathState::Problem => Mark::Problem, PathState::Excluded => Mark::Excluded };
-                    let url = looked.id.as_ref().map(|id| web_url(&web, &id.0, looked.parent.as_ref().map(|p| &*p.0), looked.folder));
-                    all[*i] = Info { mark, url };
-                }
-            }
-        }
+        if let Some(mirror) = mirror { mirrored(&mirror, &web, &root, paths, &mut all); }
 
         let mut store = None;
         let ignore = Ignore::new(&ignore);
@@ -151,6 +135,26 @@ impl Board {
         all
     }
 }
+
+/// Fill in what the mirror knows about those paths that are in its folder.
+#[cfg(unix)]
+fn mirrored(mirror: &Mirror, web: &str, root: &Path, paths: &[PathBuf], all: &mut [Info]) {
+    use ottili_files_client::run::PathState;
+    let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let inside: Vec<(usize, PathBuf)> = paths.iter().enumerate()
+        .filter_map(|(i, p)| below(p, root).or_else(|| below(p, &real)).map(|rest| (i, rest)))
+        .collect();
+    if inside.is_empty() { return; }
+    let Some(found) = mirror.look_up(inside.iter().map(|(_, rest)| rest.clone()).collect(), std::time::Duration::from_secs(2)) else { return };
+    for ((i, _), looked) in inside.iter().zip(found) {
+        let mark = match looked.state { PathState::Synced => Mark::Synced, PathState::Pending => Mark::Syncing, PathState::Problem => Mark::Problem, PathState::Excluded => Mark::Excluded };
+        let url = looked.id.as_ref().map(|id| web_url(web, &id.0, looked.parent.as_ref().map(|p| &*p.0), looked.folder));
+        all[*i] = Info { mark, url };
+    }
+}
+
+#[cfg(not(unix))]
+fn mirrored(_: &Mirror, _: &str, _: &Path, _: &[PathBuf], _: &mut [Info]) {}
 
 /// A file of a backed up folder is saved if it still looks as it did when it was last sent.
 fn backed_up(store: &Store, ignore: &Ignore, web: &str, pair: &str, path: &Path, rest: &Path) -> Info {
