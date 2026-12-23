@@ -1,7 +1,7 @@
 //! Draws every screen of the app into PNG files, without a display, for design review.
 //! `ottili-files-screenshots <out-dir> [language] [font-dir]`
 use ottili_files_core::api::Quota;
-use ottili_files_core::daemon::Status;
+use ottili_files_core::daemon::{FileNow, FileState, FileWork, Status};
 use ottili_files_core::i18n::Lang;
 use ottili_files_core::store::ActivityItem;
 use ottili_files_gui::icon::{self, Badge};
@@ -138,14 +138,21 @@ fn main() {
     let activity = vec![
         item("uploaded", "Private/Reports/Quarterly report.pdf", "", true, 20),
         item("downloaded", "Ottili GmbH/Contracts/Supplier contract 2027.docx", "", true, 95),
-        item("conflict", "Private/Notes/Ideas.txt", "", true, 600),
+        item("conflict", "Private/Notes/Ideas.txt", "Ideas (conflict copy, Anna's laptop).txt", true, 600),
         item("skipped", "Private/Video/Holiday.mov", "too_large", true, 3600),
         item("error", "Private/Budget.xlsx", "offline", false, 7200),
     ];
     let quota = Quota { used_bytes: 1_300_000_000, soft_limit_bytes: 0, hard_limit_bytes: 5_000_000_000, max_file_bytes: 0, state: "ok".into() };
+    let now_file = |path: &str, work, state| FileNow { path: path.into(), work, state };
+    let files = vec![
+        now_file("Private/Reports/Quarterly report.pdf", FileWork::Upload, FileState::Running { done: 18_400_000, total: 41_000_000 }),
+        now_file("Ottili GmbH/Contracts/Offer.docx", FileWork::Download, FileState::Waiting),
+        now_file("Private/Archive/Scans.zip", FileWork::Upload, FileState::Failed("why_quota")),
+    ];
     let states: Vec<(&str, Model)> = vec![
+        ("disk-full", Model { status: Status::DiskFull, files: vec![now_file("Ottili GmbH/Video/Trade fair.mp4", FileWork::Download, FileState::Failed("why_full"))], activity: activity.clone(), ..Model::default() }),
         ("ok", Model { status: Status::Idle { last_sync: Some(now - 300) }, quota: Some(quota.clone()), activity: activity.clone(), ..Model::default() }),
-        ("syncing", Model { status: Status::Syncing { done: 3, total: 12, current: "Private/Reports/Quarterly report.pdf".into() }, quota: Some(quota.clone()), activity: activity.clone(), ..Model::default() }),
+        ("syncing", Model { status: Status::Syncing { done: 3, total: 12, current: "Private/Reports/Quarterly report.pdf".into() }, quota: Some(quota.clone()), activity: activity.clone(), files: files.clone(), more: 9, ..Model::default() }),
         ("paused", Model { status: Status::Paused, quota: Some(quota.clone()), activity: activity.clone(), ..Model::default() }),
         ("offline", Model { status: Status::Offline, quota: Some(quota.clone()), activity: activity.clone(), ..Model::default() }),
         ("signed-out", Model { status: Status::SignedOut, activity: vec![], ..Model::default() }),

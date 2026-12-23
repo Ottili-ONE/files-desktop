@@ -14,7 +14,7 @@ mod trees;
 
 pub use decide::{Action, Fix, Node, Problem, Step, Why};
 pub use engine::{
-    Answer, Asked, Change, Command, Config, Creating, Event, Failure, Found, Goal, Job, Outcome, Record, State, Status, Time, What,
+    Answer, Asked, Change, Command, Config, Creating, Event, Failure, Found, Goal, Job, Open, OpenState, Outcome, Record, State, Status, Time, What, Work,
 };
 pub use trees::{Agreed, AgreedTree, Content, Digest, Kind, Local, LocalId, LocalNode, Print, Remote, RemoteId, RemoteNode, Spot, Whereabouts};
 

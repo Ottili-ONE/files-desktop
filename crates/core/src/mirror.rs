@@ -2,15 +2,18 @@
 //! `ottili-files-client`, the backup folders still go up through the round of this crate.
 
 use crate::config::{Env, Settings};
-use crate::daemon::{say, Command, Status, Update};
+use crate::daemon::{say, Command, FileNow, FileState, FileWork, Status, Update};
 use crate::engine::{Control, Event};
 use crate::error::Error;
 use crate::i18n::Lang;
 use crate::secrets::TokenStore;
 use crate::service::{space_folder_names, Service};
 use crate::store::now_secs;
-use ottili_files_client::run::{Handle, Mirror, News, Options, Report};
-use ottili_files_sync::{Answer, Node, Problem};
+use ottili_files_client::disk::OpenError;
+use ottili_files_client::store::out_of_room;
+pub use ottili_files_client::run::Phase;
+use ottili_files_client::run::{Handle, Mirror, News, Options, Report, Why, Work};
+use ottili_files_sync::Answer;
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
@@ -58,50 +61,96 @@ pub(crate) fn options(svc: &Service, lang: &Lang) -> Result<Options, Error> {
     })
 }
 
-fn detail(problem: &(Node, Problem)) -> String {
-    match problem.1 { Problem::Name => "name_not_allowed", Problem::ReadOnly => "read_only", Problem::NotServed => "not_served" }.to_string()
+/// The key of the text that says why a file did not go through.
+fn why_key(why: &Why) -> &'static str {
+    match why {
+        Why::Full => "why_full",
+        Why::Busy => "why_busy",
+        Why::Changing => "why_changing",
+        Why::Refused(reason) => match reason.as_str() {
+            "quota_exceeded" => "why_quota",
+            "too_large" | "file_too_large" => "why_too_large",
+            "legal_hold" | "retention_active" => "why_locked",
+            _ => "why_refused",
+        },
+        Why::BadName => "why_name",
+        Why::ReadOnly => "why_read_only",
+        Why::NotServed => "why_not_served",
+    }
 }
 
-/// What the window shows for a report of the mirror.
-fn status(report: &Report, last_sync: &mut Option<i64>) -> (Status, usize) {
+/// The unfinished files for the window, and how many more there are.
+fn files(report: &Report) -> (Vec<FileNow>, usize) {
+    let shown: Vec<FileNow> = report.open.iter().map(|one| FileNow {
+        path: one.path.clone(),
+        work: match one.work { Work::Upload => FileWork::Upload, Work::Download => FileWork::Download, Work::Check => FileWork::Check, Work::Change => FileWork::Change },
+        state: match &one.phase { Phase::Waiting => FileState::Waiting, Phase::Running { done, total } => FileState::Running { done: *done, total: *total }, Phase::Failed(why) => FileState::Failed(why_key(why)) },
+    }).collect();
+    let listed = shown.iter().filter(|one| !matches!(one.state, FileState::Failed(_))).count();
+    let more = (report.engine.waiting + report.engine.running).saturating_sub(listed);
+    (shown, more)
+}
+
+/// What the window shows for a report of the mirror. `batch` is how much there was to do since it was last done.
+fn status(report: &Report, batch: &mut usize, last_sync: &mut Option<i64>) -> (Status, usize) {
     let held = report.engine.asked.map_or(0, |asked| asked.trash + asked.remove + asked.overwrite);
+    let left = report.engine.waiting + report.engine.running;
+    *batch = if report.idle { 0 } else { (*batch).max(left) };
+    let failed = report.open.iter().find_map(|one| match &one.phase { Phase::Failed(why) => Some(why), _ => None });
+    let full = report.open.iter().any(|one| one.phase == Phase::Failed(Why::Full));
     let status = if report.signed_out { Status::SignedOut }
         else if report.paused { Status::Paused }
+        else if report.folder_missing { Status::Attention { detail: "why_folder_missing".into() } }
         else if held > 0 { Status::Attention { detail: String::new() } }
+        else if full { Status::DiskFull }
         else if report.engine.offline { Status::Offline }
+        else if let (0, Some(why)) = (left, failed) { Status::Attention { detail: why_key(why).into() } }
         else if report.idle {
             *last_sync = Some(now_secs());
-            match report.engine.problems.first() { Some(problem) => Status::Attention { detail: detail(problem) }, None => Status::Idle { last_sync: *last_sync } }
+            Status::Idle { last_sync: *last_sync }
         } else {
-            let left = report.engine.waiting + report.engine.running;
-            Status::Syncing { done: 0, total: left, current: String::new() }
+            let current = report.open.iter().find(|one| matches!(one.phase, Phase::Running { .. })).map(|one| one.path.clone()).unwrap_or_default();
+            let total = if left == 0 { 0 } else { *batch };
+            Status::Syncing { done: total.saturating_sub(left), total, current }
         };
     (status, held)
+}
+
+/// Why the mirror stopped or could not start, as a status.
+fn trouble(error: &(dyn std::error::Error + Send + Sync + 'static)) -> Status {
+    if out_of_room(error) { return Status::DiskFull; }
+    let text = error.to_string();
+    if text == OpenError::NotTheSameFolder.to_string() { return Status::Attention { detail: "why_folder_changed".into() }; }
+    Status::Attention { detail: text }
 }
 
 /// Bring the mirrored folder up to date once. `done` hears of everything that was done on the way.
 pub fn sync_once(svc: &Service, mut done: impl FnMut(&str, &str)) -> Result<Report, Error> {
     let lang = svc.lang();
     let mut mirror = Mirror::open(options(svc, &lang)?).map_err(|e| Error::other(e.to_string()))?;
-    mirror.run(Some(Duration::from_secs(24 * 3600)), |news| if let News::Done { kind, path } = news {
-        svc.store.log(kind, path, "", true).ok();
+    mirror.run(Some(Duration::from_secs(24 * 3600)), |news| if let News::Done { kind, path, other } = news {
+        svc.store.log(kind, path, other.as_deref().unwrap_or(""), true).ok();
         done(kind, path);
     }).map_err(|e| Error::other(e.to_string()))
 }
 
 /// One mirror that runs on a thread of its own.
-struct Running { handle: Handle, news: Receiver<News>, ended: Receiver<String> }
+struct Running { handle: Handle, news: Receiver<News>, ended: Receiver<Status> }
 
-fn start(svc: &Service) -> Result<Running, Error> {
+/// Why there is no mirror: the server or the sign-in, or this computer.
+enum NotStarted { Service(Error), Here(Status, String) }
+
+fn start(svc: &Service) -> Result<Running, NotStarted> {
     let lang = svc.lang();
-    let mut mirror = Mirror::open(options(svc, &lang)?).map_err(|e| Error::other(e.to_string()))?;
+    let options = options(svc, &lang).map_err(NotStarted::Service)?;
+    let mut mirror = Mirror::open(options).map_err(|e| NotStarted::Here(trouble(e.as_ref()), e.to_string()))?;
     let handle = mirror.handle();
     handle.pause(svc.settings.paused);
     let (tell, news) = channel();
     let (end, ended) = channel();
     std::thread::Builder::new().name("ottili-mirror".into()).spawn(move || {
-        if let Err(e) = mirror.run(None, |one| { let _ = tell.send(one.clone()); }) { let _ = end.send(e.to_string()); }
-    }).map_err(|e| Error::other(e.to_string()))?;
+        if let Err(e) = mirror.run(None, |one| { let _ = tell.send(one.clone()); }) { log::warn!("mirroring stopped: {e}"); let _ = end.send(trouble(e.as_ref())); }
+    }).map_err(|e| NotStarted::Service(Error::other(e.to_string())))?;
     Ok(Running { handle, news, ended })
 }
 
@@ -133,6 +182,8 @@ pub(crate) fn run(env: Env, commands: Receiver<Command>, out: Sender<Update>) {
     let mut backup_at = Instant::now();
     let mut last_sync = None;
     let mut held = 0;
+    let mut batch = 0;
+    let mut open = (Vec::new(), 0);
     loop {
         if running.is_none() && Instant::now() >= retry_at {
             retry_at = Instant::now() + RETRY;
@@ -140,9 +191,10 @@ pub(crate) fn run(env: Env, commands: Receiver<Command>, out: Sender<Update>) {
                 Ok(opened) => {
                     match start(&opened) {
                         Ok(one) => running = Some(one),
-                        Err(Error::NotSignedIn | Error::SessionEnded) => { TokenStore::new(env, &opened.paths).clear(); say(&out, Status::SignedOut); }
-                        Err(e) if e.is_transient() => say(&out, Status::Offline),
-                        Err(e) => { log::warn!("the folder cannot be mirrored: {e}"); say(&out, Status::Attention { detail: e.to_string() }); }
+                        Err(NotStarted::Service(Error::NotSignedIn | Error::SessionEnded)) => { TokenStore::new(env, &opened.paths).clear(); say(&out, Status::SignedOut); }
+                        Err(NotStarted::Service(e)) if e.is_transient() => say(&out, Status::Offline),
+                        Err(NotStarted::Service(e)) => { log::warn!("the folder cannot be mirrored: {e}"); say(&out, Status::Attention { detail: e.to_string() }); }
+                        Err(NotStarted::Here(status, why)) => { log::warn!("the folder cannot be mirrored: {why}"); say(&out, status); }
                     }
                     svc = Some(opened);
                 }
@@ -168,28 +220,36 @@ pub(crate) fn run(env: Env, commands: Receiver<Command>, out: Sender<Update>) {
             loop {
                 match r.news.try_recv() {
                     Ok(News::State(report)) => {
-                        let (now, waiting) = status(&report, &mut last_sync);
+                        let (now, waiting) = status(&report, &mut batch, &mut last_sync);
+                        let unfinished = files(&report);
+                        if unfinished != open { open = unfinished; let _ = out.send(Update::Files { files: open.0.clone(), more: open.1 }); }
                         if report.idle { s.store.kv_set("last_sync", &now_secs().to_string()).ok(); }
                         if waiting != held { held = waiting; let _ = out.send(Update::Held(held)); }
                         if report.signed_out { TokenStore::new(env, &s.paths).clear(); stop = true; }
                         say(&out, now);
                     }
-                    Ok(News::Done { kind, path }) => {
-                        let name = Path::new(&path).to_string_lossy().to_string();
-                        s.store.log(kind, &name, "", true).ok();
-                        let _ = out.send(Update::Item { kind: kind.to_string(), path: name, ok: true, detail: String::new() });
+                    Ok(News::Done { kind, path, other }) => {
+                        let detail = other.unwrap_or_default();
+                        s.store.log(kind, &path, &detail, true).ok();
+                        let _ = out.send(Update::Item { kind: kind.to_string(), path, ok: true, detail });
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => { stop = true; break; }
                 }
             }
-            if let Ok(e) = r.ended.try_recv() { say(&out, Status::Attention { detail: e }); stop = true; }
+            if let Ok(status) = r.ended.try_recv() { say(&out, status); stop = true; }
             if !stop && !s.settings.paused && Instant::now() >= backup_at {
                 backup_at = Instant::now() + Duration::from_secs(s.settings.poll_seconds.max(60));
                 back_up(s, &out);
             }
         }
-        if stop { if let Some(r) = running.take() { r.handle.quit(); } }
+        if stop {
+            if let Some(r) = running.take() { r.handle.quit(); }
+            // What it was doing is not being done any more.
+            (batch, held) = (0, 0);
+            if !open.0.is_empty() || open.1 > 0 { open = (Vec::new(), 0); let _ = out.send(Update::Files { files: vec![], more: 0 }); }
+            let _ = out.send(Update::Held(0));
+        }
     }
     if let Some(r) = running { r.handle.quit(); }
 }
@@ -197,6 +257,33 @@ pub(crate) fn run(env: Env, commands: Receiver<Command>, out: Sender<Update>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn report(open: Vec<ottili_files_client::run::FileState>, waiting: usize, running: usize, idle: bool) -> Report {
+        Report { engine: ottili_files_sync::Status { waiting, running, ..Default::default() }, idle, open, ..Default::default() }
+    }
+    fn file(path: &str, phase: Phase) -> ottili_files_client::run::FileState { ottili_files_client::run::FileState { path: path.into(), work: Work::Upload, phase } }
+
+    #[test]
+    fn the_status_counts_up_as_files_get_done_and_starts_over_afterwards() {
+        let (mut batch, mut last) = (0, None);
+        let running = vec![file("a", Phase::Running { done: 1, total: 2 })];
+        assert_eq!(status(&report(running.clone(), 9, 1, false), &mut batch, &mut last).0, Status::Syncing { done: 0, total: 10, current: "a".into() });
+        assert_eq!(status(&report(running, 6, 1, false), &mut batch, &mut last).0, Status::Syncing { done: 3, total: 10, current: "a".into() });
+        assert!(matches!(status(&report(vec![], 0, 0, true), &mut batch, &mut last).0, Status::Idle { last_sync: Some(_) }));
+        assert_eq!(batch, 0);
+    }
+
+    #[test]
+    fn a_full_disk_and_a_file_that_is_left_over_are_said_so() {
+        let (mut batch, mut last) = (0, None);
+        let full = report(vec![file("a", Phase::Failed(Why::Full))], 3, 1, false);
+        assert_eq!(status(&full, &mut batch, &mut last).0, Status::DiskFull);
+        let refused = report(vec![file("a", Phase::Failed(Why::Refused("quota_exceeded".into())))], 0, 0, false);
+        assert_eq!(status(&refused, &mut batch, &mut last).0, Status::Attention { detail: "why_quota".into() });
+        assert_eq!(files(&refused), (vec![FileNow { path: "a".into(), work: FileWork::Upload, state: FileState::Failed("why_quota") }], 0));
+        let gone = Report { folder_missing: true, ..report(vec![], 0, 0, false) };
+        assert_eq!(status(&gone, &mut batch, &mut last).0, Status::Attention { detail: "why_folder_missing".into() });
+    }
 
     #[test]
     fn a_folder_of_one_account_is_not_taken_over_by_another() {

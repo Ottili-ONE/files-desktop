@@ -9,10 +9,11 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Up to this size a file goes up in one call.
@@ -34,12 +35,19 @@ pub struct Server {
     pub space_names: BTreeMap<String, String>,
 }
 
-/// Holds a stream to a number of bytes per second.
-struct Slow<T> { inner: T, limit: u64, began: Instant, moved: u64 }
+thread_local! { static REFUSAL: RefCell<Option<String>> = const { RefCell::new(None) }; }
+
+/// Why the server said no to the last request of this thread, in its own word, to tell a person.
+pub fn take_refusal() -> Option<String> { REFUSAL.with(|r| r.borrow_mut().take()) }
+fn note_refusal(reason: &str) { if !reason.is_empty() { REFUSAL.with(|r| *r.borrow_mut() = Some(reason.to_string())); } }
+
+/// Holds a stream to a number of bytes per second, and counts what went through.
+struct Slow<T> { inner: T, limit: u64, began: Instant, moved: u64, count: Arc<AtomicU64> }
 impl<T> Slow<T> {
-    fn new(inner: T, limit: &AtomicU64) -> Self { Slow { inner, limit: limit.load(Ordering::Relaxed), began: Instant::now(), moved: 0 } }
+    fn new(inner: T, limit: &AtomicU64, count: Arc<AtomicU64>) -> Self { Slow { inner, limit: limit.load(Ordering::Relaxed), began: Instant::now(), moved: 0, count } }
     fn pace(&mut self, n: usize) {
         self.moved += n as u64;
+        self.count.fetch_add(n as u64, Ordering::Relaxed);
         if self.limit == 0 { return; }
         let due = Duration::from_secs_f64(self.moved as f64 / self.limit as f64);
         if let Some(wait) = due.checked_sub(self.began.elapsed()) { std::thread::sleep(wait); }
@@ -156,6 +164,7 @@ impl Server {
         if (200..300).contains(&status) { self.signed_out.store(false, Ordering::Relaxed); return Ok(body); }
         let reason = body.get("reason").and_then(Value::as_str).or_else(|| body.get("error").and_then(Value::as_str)).unwrap_or("");
         log::debug!("refused {status} {reason}: {body}");
+        note_refusal(reason);
         Err(refused(status, reason))
     }
 
@@ -285,13 +294,17 @@ impl Server {
     fn finished(view: &Value) -> Outcome {
         match view.get("state").and_then(Value::as_str) {
             Some("committed") => Outcome::Accepted { seq: view.get("result").map_or(0, |r| number(r, "change")) },
-            Some("refused") => Outcome::Failed(refused(422, view.get("refusal").and_then(Value::as_str).unwrap_or(""))),
+            Some("refused") => {
+                let reason = view.get("refusal").and_then(Value::as_str).unwrap_or("");
+                note_refusal(reason);
+                Outcome::Failed(refused(422, reason))
+            }
             _ => Outcome::Failed(Failure::Network),
         }
     }
 
     /// Send what is in `file`, which has to be `content`.
-    pub fn upload(&self, key: &str, goal: &Goal, content: Content, mut file: File) -> Outcome {
+    pub fn upload(&self, key: &str, goal: &Goal, content: Content, mut file: File, sent: &Arc<AtomicU64>) -> Outcome {
         let mut body = Map::from_iter([("upload_key".to_string(), json!(key)), ("digest".into(), json!(digest_text(&content.digest))), ("on_conflict".into(), json!("fail"))]);
         match goal {
             Goal::New { parent, name } => { Self::place(&mut body, parent); body.insert("name".into(), json!(&**name)); }
@@ -309,7 +322,7 @@ impl Server {
             let begun = self.ask("files.content.upload", json!({ "body": body, "key": key }))?;
             let id = text(&begun, "upload_id").ok_or(Failure::Network)?;
             if begun.get("state").and_then(Value::as_str) == Some("open") {
-                self.parts(&begun, &mut file, content)?;
+                self.parts(&begun, &mut file, content, sent)?;
             }
             let done = self.ask("files.content.upload_complete", json!({ "params": { "upload_id": id }, "body": { "digest": digest_text(&content.digest), "operation_id": key } }))?;
             Ok(Self::finished(&done))
@@ -318,22 +331,23 @@ impl Server {
     }
 
     /// The parts that have not arrived yet, so that an upload goes on where it stopped.
-    fn parts(&self, begun: &Value, file: &mut File, content: Content) -> Result<(), Failure> {
-        use std::os::unix::fs::FileExt;
+    fn parts(&self, begun: &Value, file: &mut File, content: Content, sent: &Arc<AtomicU64>) -> Result<(), Failure> {
         let (size, count) = (number(begun, "part_size").max(1), number(begun, "part_count"));
         let url = text(begun, "parts_url").ok_or(Failure::Network)?;
         let have: BTreeSet<u64> = begun.get("received_parts").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).collect();
+        let mut done = 0;
         for number in 1..=count {
-            if have.contains(&number) { continue; }
+            if have.contains(&number) { done += size.min(content.size.saturating_sub((number - 1) * size)); sent.store(done, Ordering::Relaxed); continue; }
             let offset = (number - 1) * size;
             let mut part = vec![0; size.min(content.size - offset) as usize];
-            file.read_exact_at(&mut part, offset).map_err(|_| Failure::Changed)?;
+            file.seek(SeekFrom::Start(offset)).and_then(|_| file.read_exact(&mut part)).map_err(|_| Failure::Changed)?;
             let digest = format!("sha256:{}", hex::encode(Sha256::digest(&part)));
             let length = part.len() as u64;
             // A part that did not arrive is sent again. Only this part, not the whole file.
             let mut tries = 0;
             loop {
-                let body = Body::sized(Slow::new(io::Cursor::new(part.clone()), &self.up_limit), length);
+                sent.store(done, Ordering::Relaxed);
+                let body = Body::sized(Slow::new(io::Cursor::new(part.clone()), &self.up_limit, sent.clone()), length);
                 let request = self.authorised(self.http.put(format!("{}{url}/{number}", self.base))).header("x-ottili-digest", &digest).header("content-type", "application/octet-stream");
                 match self.answer(request.body(body).send()) {
                     Ok(_) => break,
@@ -341,20 +355,23 @@ impl Server {
                     Err(failure) => return Err(failure),
                 }
             }
+            done += length;
+            sent.store(done, Ordering::Relaxed);
         }
         Ok(())
     }
 
     /// Get a content into `into`. Nothing but exactly this content counts as fetched. What has arrived is kept
     /// beside `into`, so that a connection that breaks off does not mean starting again.
-    pub fn fetch(&self, id: &RemoteId, version: u64, content: Content, into: &Path) -> Result<(), Failure> {
+    pub fn fetch(&self, id: &RemoteId, version: u64, content: Content, into: &Path, got: &Arc<AtomicU64>) -> Result<(), Failure> {
         let part = into.with_file_name(format!("part-{}-{}", id.0.replace(['/', '.'], "_"), hex::encode(&content.digest[..16])));
         let have = || std::fs::metadata(&part).map_or(0, |m| m.len());
         if have() > content.size { let _ = std::fs::remove_file(&part); }
         let mut stalls = 0;
         loop {
             let before = have();
-            let result = self.fetch_rest(id, version, content.size, &part, before);
+            got.store(before, Ordering::Relaxed);
+            let result = self.fetch_rest(id, version, content.size, &part, before, got);
             if result.is_ok() && have() == content.size { break; }
             match result { Err(failure) if failure != Failure::Network => return Err(failure), _ => {} }
             // As long as something arrives it is worth going on.
@@ -368,7 +385,7 @@ impl Server {
         file.sync_all().and_then(|()| std::fs::rename(&part, into)).map_err(|e| crate::disk::failure(&e))
     }
 
-    fn fetch_rest(&self, id: &RemoteId, version: u64, size: u64, part: &Path, have: u64) -> Result<(), Failure> {
+    fn fetch_rest(&self, id: &RemoteId, version: u64, size: u64, part: &Path, have: u64, got: &Arc<AtomicU64>) -> Result<(), Failure> {
         let open = self.ask("files.content.open", json!({ "body": { "file_id": &*id.0, "version": version }, "key": format!("open-{}-{version}-{}", id.0, rand::random::<u64>()) }))?;
         let url = text(&open, "url").ok_or(Failure::Network)?;
         let mut request = self.authorised(self.http.get(format!("{}{url}", self.base)));
@@ -379,7 +396,9 @@ impl Server {
         let resumed = status == 206;
         let mut file = File::options().create(true).write(true).append(resumed).truncate(!resumed).open(part).map_err(|e| crate::disk::failure(&e))?;
         let mut moved = if resumed { have } else { 0 };
-        let mut from = Slow::new(response, &self.down_limit);
+        // A server that does not go on where asked starts from the beginning.
+        if !resumed { got.store(0, Ordering::Relaxed); }
+        let mut from = Slow::new(response, &self.down_limit, got.clone());
         let mut buffer = vec![0; 64 * 1024];
         loop {
             let n = from.read(&mut buffer).map_err(|e| { log::debug!("content broke off after {moved} bytes: {e}"); Failure::Network })?;

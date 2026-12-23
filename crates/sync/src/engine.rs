@@ -232,6 +232,34 @@ pub struct Status {
     pub asked: Option<Asked>,
 }
 
+/// What kind of work something that is not done yet is, for people.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Work {
+    /// To the server.
+    Upload,
+    /// To this computer.
+    Download,
+    /// Reading a file to know whether, and where to, it has to go.
+    Check,
+    /// A folder, a new name or place, or a removal.
+    Change,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OpenState {
+    Waiting,
+    /// The token of the job that does it.
+    Running(u64),
+    /// It did not work. The engine tries again later.
+    Failed(Failure),
+    /// It will not work until a person does something.
+    Stuck(Problem),
+}
+
+/// Something that is not done yet. Only for showing it: the engine does not read this back.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Open { pub path: String, pub work: Work, pub state: OpenState }
+
 // ------------------------------------------------------------------------------------------------- the engine
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -280,6 +308,8 @@ pub struct Engine {
     planned_at: Time,
     lanes: BTreeMap<Lane, VecDeque<Node>>,
     problems: Vec<(Node, Problem)>,
+    /// Why something is held back, to tell people about it.
+    failed: BTreeMap<Node, (Failure, Work)>,
 }
 
 impl Engine {
@@ -291,7 +321,7 @@ impl Engine {
         Engine {
             config, state, unsaved: vec![], next_token: 1, running: BTreeMap::new(), ready: None, settling: BTreeMap::new(), ask_first, meanwhile: vec![], holds: BTreeMap::new(), turns: BTreeMap::new(),
             staged: VecDeque::new(), discard: vec![], to_list: BTreeSet::new(), unread: BTreeSet::new(), pass: None, aside_listed: false, seen_disk: false, missing_since: missing, lost_notices: true,
-            server_quiet_until: 0, server_turns: 0, disk_quiet_until: None, stale: true, planned_at: 0, lanes: BTreeMap::new(), problems: vec![],
+            server_quiet_until: 0, server_turns: 0, disk_quiet_until: None, stale: true, planned_at: 0, lanes: BTreeMap::new(), problems: vec![], failed: BTreeMap::new(),
         }
     }
 
@@ -307,6 +337,56 @@ impl Engine {
             problems: self.problems.clone(),
             asked: self.state.asked.filter(|asked| !asked.allowed),
         }
+    }
+
+    /// The files and folders that are not done yet, each path once: what is being done first, then what did not
+    /// work, then what waits. At most `limit`.
+    pub fn open_work(&self, limit: usize) -> Vec<Open> {
+        let mut seen = BTreeSet::new();
+        let mut all = Vec::new();
+        let mut add = |all: &mut Vec<Open>, node: &Node, work: Work, state: OpenState| {
+            if all.len() >= limit { return; }
+            let Some(path) = self.path_of(node) else { return };
+            if seen.insert(path.clone()) { all.push(Open { path, work, state }); }
+        };
+        for (token, one) in &self.running {
+            let (Some(lane), Some(node)) = (one.lane, one.nodes.first()) else { continue };
+            add(&mut all, node, work_of(lane), OpenState::Running(*token));
+        }
+        for (node, (failure, work)) in &self.failed { add(&mut all, node, *work, OpenState::Failed(*failure)); }
+        for (node, problem) in &self.problems { add(&mut all, node, Work::Change, OpenState::Stuck(*problem)); }
+        for one in &self.staged { add(&mut all, &Node::There(one.0.clone()), Work::Download, OpenState::Waiting); }
+        for lane in [Lane::Up, Lane::Down, Lane::Tree, Lane::Read, Lane::Disk] {
+            for node in self.lanes.get(&lane).into_iter().flatten() {
+                if all.len() >= limit { return all; }
+                add(&mut all, node, work_of(lane), OpenState::Waiting);
+            }
+        }
+        all
+    }
+
+    /// The way to a node as a person knows it: where it is on this disk, or where the server has it.
+    fn path_of(&self, node: &Node) -> Option<String> {
+        let here = |id: LocalId| self.state.local.spot(id).filter(|spot| spot.aside.is_none() && !spot.path.is_empty())
+            .map(|spot| spot.path.iter().map(|name| &**name).collect::<Vec<_>>().join("/"));
+        match node {
+            Node::Here(id) => here(*id),
+            Node::There(id) => self.state.agreed.get(id).and_then(|known| here(known.local)).or_else(|| self.remote_path(id)),
+        }
+    }
+
+    /// Where the server has something, from the top of the mirrored folder. `None` if it is not known.
+    pub fn remote_path(&self, id: &RemoteId) -> Option<String> {
+        let mut names = Vec::new();
+        let mut at = id;
+        while !at.is_top() {
+            let node = self.state.remote.get(at)?;
+            names.push(self.config.naming.to_disk(&node.name));
+            if names.len() > self.state.remote.len() { return None; }
+            at = &node.parent;
+        }
+        names.reverse();
+        (!names.is_empty()).then(|| names.iter().map(|name| &**name).collect::<Vec<_>>().join("/"))
     }
 
     /// Is there nothing left to do but wait for news?
@@ -483,6 +563,9 @@ impl Engine {
             }
         }
         self.brake(many);
+        // What has sorted itself out is no failure any more.
+        let done: Vec<Node> = self.failed.keys().filter(|node| !self.is_busy(node) && self.look().step(node) == Step::Rest).cloned().collect();
+        for node in done { self.failed.remove(&node); }
     }
 
     /// Stop before very many files are deleted or replaced, until a person says that this is right.
@@ -613,8 +696,9 @@ impl Engine {
         }
     }
 
-    fn hold(&mut self, nodes: &[Node], now: Time, on_server: bool) {
+    fn hold(&mut self, nodes: &[Node], now: Time, on_server: bool, failure: Failure, work: Work) {
         let position = on_server.then_some(self.state.remote.position);
+        if let Some(node) = nodes.first() { self.failed.insert(node.clone(), (failure, work)); }
         for node in nodes {
             let turns = self.turns.entry(node.clone()).or_insert(0);
             *turns += 1;
@@ -641,7 +725,8 @@ impl Engine {
             return;
         }
         if remote && !matches!(outcome, Outcome::Failed(Failure::Gone | Failure::Changed | Failure::Busy | Failure::Full)) { self.server_turns = 0; }
-        if !matches!(outcome, Outcome::Failed(_)) { for node in &job.nodes { self.turns.remove(node); } }
+        if !matches!(outcome, Outcome::Failed(_)) { for node in &job.nodes { self.turns.remove(node); self.failed.remove(node); } }
+        let work = job.lane.map_or(Work::Change, work_of);
         // What failed on this side never reached the server.
         if let (Command::Upload { key, .. }, Outcome::Failed(Failure::Gone | Failure::Changed | Failure::Busy)) = (&job.command, &outcome) { self.put(Record::Settled(key.clone())); }
         match (job.command, outcome) {
@@ -691,7 +776,7 @@ impl Engine {
                 self.discard.push(stage);
                 self.to_list.insert(dir);
                 if let Some((old, _)) = over { self.relist(old); }
-                self.hold_if(&job.nodes, failure, now);
+                self.hold_if(&job.nodes, failure, now, Work::Download);
             }
             (Command::Move { id, dir, name, .. }, Outcome::Done) => {
                 if let Some(node) = self.state.local.get(id).cloned() { self.put(Record::LocalSet(id, LocalNode { at: Whereabouts::In(dir, name), ..node })); self.notice_missing(now); }
@@ -702,26 +787,26 @@ impl Engine {
                 self.aside_listed = false;
             }
             (Command::Remove { id, .. }, Outcome::Done) => self.put(Record::LocalRemove(id)),
-            (Command::Move { id, dir, .. }, Outcome::Failed(failure)) => { self.relist(id); self.to_list.insert(dir); self.hold_if(&job.nodes, failure, now); }
-            (Command::MakeFolder { dir, .. }, Outcome::Failed(failure)) => { self.to_list.insert(dir); self.relist(dir); self.hold_if(&job.nodes, failure, now); }
+            (Command::Move { id, dir, .. }, Outcome::Failed(failure)) => { self.relist(id); self.to_list.insert(dir); self.hold_if(&job.nodes, failure, now, work); }
+            (Command::MakeFolder { dir, .. }, Outcome::Failed(failure)) => { self.to_list.insert(dir); self.relist(dir); self.hold_if(&job.nodes, failure, now, work); }
             (Command::Remove { id, kind, .. }, Outcome::Failed(failure)) => {
                 self.relist(id);
                 if kind == Kind::Folder { self.to_list.insert(id); }
-                self.hold_if(&job.nodes, failure, now);
+                self.hold_if(&job.nodes, failure, now, work);
             }
             (Command::PutAside { id, .. } | Command::Read { id, .. } | Command::Upload { from: id, .. }, Outcome::Failed(failure @ (Failure::Gone | Failure::Changed | Failure::Busy))) => {
                 self.relist(id);
                 // The way to it may be wrong, and not only its last step.
                 if failure == Failure::Gone { if let Some(Whereabouts::In(dir, _)) = self.state.local.get(id).map(|node| node.at.clone()) { self.relist(dir); } }
                 if failure == Failure::Changed { if let Some(node) = self.state.local.get(id).cloned() { self.put(Record::LocalSet(id, LocalNode { content: None, ..node })); } }
-                self.hold_if(&job.nodes, failure, now);
+                self.hold_if(&job.nodes, failure, now, work);
             }
             (Command::Fetch { id, version, content, .. }, Outcome::Staged(stage)) => self.staged.push_back((id, version, content, stage)),
-            (Command::Fetch { .. }, Outcome::Failed(_)) => self.hold(&job.nodes, now, true),
+            (Command::Fetch { .. }, Outcome::Failed(failure)) => self.hold(&job.nodes, now, true, failure, work),
             (Command::CreateFolder { .. } | Command::Upload { .. } | Command::MoveThere { .. } | Command::Trash { .. }, Outcome::Accepted { seq }) => {
                 if seq > self.state.remote.position { for node in job.nodes { self.settling.insert(node, seq); } }
             }
-            (Command::CreateFolder { key, .. } | Command::Upload { key, .. } | Command::MoveThere { key, .. } | Command::Trash { key, .. }, Outcome::Failed(_)) => { self.put(Record::Settled(key)); self.hold(&job.nodes, now, true); }
+            (Command::CreateFolder { key, .. } | Command::Upload { key, .. } | Command::MoveThere { key, .. } | Command::Trash { key, .. }, Outcome::Failed(failure)) => { self.put(Record::Settled(key)); self.hold(&job.nodes, now, true, failure, work); }
             (Command::WhatBecameOf { keys }, Outcome::Became(changes)) => {
                 self.ask_first = false;
                 let position = self.state.remote.position;
@@ -756,16 +841,16 @@ impl Engine {
                 let position = self.state.remote.position;
                 self.put(Record::Position { position, until: self.state.remote.until.max(until) });
             }
-            (Command::ReadBelow { id }, Outcome::Failed(_)) => { self.meanwhile.clear(); self.hold(&[Node::There(id)], now, true); }
-            (_, Outcome::Failed(_)) => self.hold(&job.nodes, now, false),
+            (Command::ReadBelow { id }, Outcome::Failed(failure)) => { self.meanwhile.clear(); self.hold(&[Node::There(id)], now, true, failure, Work::Change); }
+            (_, Outcome::Failed(failure)) => self.hold(&job.nodes, now, false, failure, work),
             _ => {}
         }
     }
 
-    fn hold_if(&mut self, nodes: &[Node], failure: Failure, now: Time) {
+    fn hold_if(&mut self, nodes: &[Node], failure: Failure, now: Time, work: Work) {
         // What was only different from what was thought is looked at again at once. The rest needs time.
         let nodes = nodes.to_vec();
-        if matches!(failure, Failure::Busy | Failure::Full) || nodes.iter().any(|node| self.turns.get(node).copied().unwrap_or(0) > 0) { self.hold(&nodes, now, false); }
+        if matches!(failure, Failure::Busy | Failure::Full) || nodes.iter().any(|node| self.turns.get(node).copied().unwrap_or(0) > 0) { self.hold(&nodes, now, false, failure, work); }
         else { for node in nodes { *self.turns.entry(node).or_insert(0) += 1; } }
     }
 
@@ -889,6 +974,10 @@ impl Engine {
 
 /// A plan is made anew after this long, even if the last one is not done yet.
 const REPLAN: Time = 2_000;
+
+fn work_of(lane: Lane) -> Work {
+    match lane { Lane::Up => Work::Upload, Lane::Down => Work::Download, Lane::Read => Work::Check, Lane::Disk | Lane::Tree => Work::Change }
+}
 
 fn lane_of(action: &Action) -> Lane {
     match action {

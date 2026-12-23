@@ -1,5 +1,5 @@
 // Ottili Files desktop: all screens. Words come from the translation catalogs (`Tr.t`), never from this file.
-// Colours come from the system palette, so light and dark follow the computer.
+// Light only: every window sets the colour scheme itself, whatever the computer is set to.
 import { Button, CheckBox, ComboBox, LineEdit, ProgressIndicator, ScrollView, Switch, Palette } from "std-widgets.slint";
 
 export global Tr {
@@ -9,6 +9,8 @@ export global Tr {
 }
 
 export struct ActivityRow { title: string, detail: string, ok: bool }
+// A file that is not done yet. `progress` below 0: no bar.
+export struct FileRow { title: string, detail: string, progress: float, ok: bool }
 export struct BackupRow { id: string, name: string, path: string, enabled: bool, keep_deleted: bool, last: string }
 export struct SuggestRow { name: string, path: string, checked: bool }
 export struct SpaceRow { id: string, name: string, included: bool }
@@ -70,6 +72,7 @@ component Section inherits VerticalLayout {
 // ---------------------------------------------------------------- first-run setup
 
 export component OnboardingWindow inherits Window {
+    init => { Palette.color-scheme = ColorScheme.light; }
     title: Tr.t("app_name");
     icon: root.mark;
     preferred-width: 520px; preferred-height: 600px;
@@ -200,6 +203,7 @@ export component OnboardingWindow inherits Window {
 // ---------------------------------------------------------------- the small window next to the clock
 
 export component PanelWindow inherits Window {
+    init => { Palette.color-scheme = ColorScheme.light; }
     title: Tr.t("app_name");
     icon: root.mark;
     preferred-width: 380px; preferred-height: 640px;
@@ -217,6 +221,8 @@ export component PanelWindow inherits Window {
     in property <int> held;
     in property <string> held_text;
     in property <[ActivityRow]> activity;
+    in property <[FileRow]> files;
+    in property <string> files_more;       // "and 12 more", or nothing
     in property <string> quota_text;
     in property <float> quota_fraction: 0;
     in property <bool> has_quota;
@@ -277,13 +283,25 @@ export component PanelWindow inherits Window {
         }
 
         Rule { }
-        Text { text: Tr.t("activity_title"); font-size: 13px; font-weight: 600; color: Palette.foreground; }
-
-        if root.activity.length == 0: Muted { text: Tr.t("activity_empty"); vertical-stretch: 1; }
-        if root.activity.length > 0: ScrollView {
+        if root.files.length == 0 && root.activity.length == 0: VerticalLayout {
+            vertical-stretch: 1; spacing: 8px; alignment: start;
+            Text { text: Tr.t("activity_title"); font-size: 13px; font-weight: 600; color: Palette.foreground; }
+            Muted { text: Tr.t("activity_empty"); }
+        }
+        if root.files.length > 0 || root.activity.length > 0: ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
-                spacing: 10px;
+                spacing: 10px; alignment: start;
+                if root.files.length > 0: Text { text: Tr.t("files_title"); font-size: 13px; font-weight: 600; color: Palette.foreground; }
+                for f in root.files: VerticalLayout {
+                    spacing: 2px;
+                    Text { text: f.title; font-size: 13px; color: Palette.foreground; overflow: elide; }
+                    Text { text: f.detail; font-size: 12px; wrap: word-wrap; color: f.ok ? Palette.foreground.with-alpha(0.65) : #b32d2d; }
+                    if f.progress >= 0: ProgressIndicator { progress: f.progress; }
+                }
+                if root.files_more != "": Muted { text: root.files_more; font-size: 12px; }
+                Text { text: Tr.t("activity_title"); font-size: 13px; font-weight: 600; color: Palette.foreground; }
+                if root.activity.length == 0: Muted { text: Tr.t("activity_empty"); }
                 for a in root.activity: VerticalLayout {
                     spacing: 1px;
                     Text { text: a.title; font-size: 13px; color: Palette.foreground; overflow: elide; }
@@ -325,6 +343,7 @@ component TabButton inherits Rectangle {
 }
 
 export component SettingsWindow inherits Window {
+    init => { Palette.color-scheme = ColorScheme.light; }
     title: Tr.t("settings_title");
     icon: root.mark;
     preferred-width: 760px; preferred-height: 580px;
