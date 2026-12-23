@@ -19,8 +19,7 @@ InstallDir "$LOCALAPPDATA\Programs\Ottili Files"
 InstallDirRegKey HKCU "Software\Ottili\Files" "InstallDir"
 RequestExecutionLevel user
 
-; Relative to this script's folder. Do not prefix ${__FILEDIR__}: makensis runs from the repository root in CI,
-; and the folder was then doubled ("packaging\windows\packaging\windows\ottili-files.ico").
+; Relative paths in this script are resolved from this script's folder (not from the folder makensis runs in).
 Icon "ottili-files.ico"
 
 VIProductVersion "${VERSION4}"
@@ -43,10 +42,9 @@ UninstallText "This will remove Ottili Files from this computer. Your files in t
 
 Section "Install"
   SetOutPath "$INSTDIR"
-  !cd "${__FILEDIR__}\..\..\"
-  File "target\release\ottili-files-app.exe"
-  File "target\release\ottili-files.exe"
-  !cd "${__FILEDIR__}"
+  ; File paths are relative to this script's folder (where NSIS resolves them, whatever folder makensis runs from).
+  File "..\..\target\release\ottili-files-app.exe"
+  File "..\..\target\release\ottili-files.exe"
   File "ottili-files.ico"
 
   CreateDirectory "$SMPROGRAMS\Ottili Files"
