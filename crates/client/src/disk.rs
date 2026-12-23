@@ -56,7 +56,7 @@ fn identify(dir: u64, name: &str, meta: &Metadata) -> LocalId {
     LocalId(meta.ino(), born)
 }
 
-fn print_of(meta: &Metadata) -> Print {
+pub(crate) fn print_of(meta: &Metadata) -> Print {
     if meta.is_dir() { return Print::default(); }
     let at = |secs: i64, nanos: i64| i128::from(secs) * 1_000_000_000 + i128::from(nanos);
     Print { size: meta.len(), modified: at(meta.mtime(), meta.mtime_nsec()), changed: at(meta.ctime(), meta.ctime_nsec()) }

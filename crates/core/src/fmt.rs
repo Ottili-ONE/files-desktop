@@ -11,6 +11,12 @@ pub fn bytes(n: u64) -> String {
     if i == 0 { format!("{n} B") } else if v >= 100.0 { format!("{:.0} {}", v, UNITS[i]) } else { format!("{:.1} {}", v, UNITS[i]) }
 }
 
+/// [`bytes`] the way the language writes it: most of Europe puts a comma before the decimals.
+pub fn size(lang: &Lang, n: u64) -> String {
+    let text = bytes(n);
+    if lang.code() == "en" { text } else { text.replace('.', ",") }
+}
+
 /// "just now", "5 min ago", "3 h ago", "2 d ago" in the person's language.
 pub fn ago(lang: &Lang, then: i64, now: i64) -> String {
     let d = (now - then).max(0);
@@ -32,7 +38,7 @@ pub fn fraction(used: u64, limit: u64) -> f32 {
 pub fn quota_line(q: &Quota, lang: &Lang) -> Option<(String, f32)> {
     let limit = if q.hard_limit_bytes > 0 { q.hard_limit_bytes } else { q.soft_limit_bytes };
     if limit == 0 { return None; }
-    Some((lang.tf("quota_used", &[("used", &bytes(q.used_bytes)), ("total", &bytes(limit))]), fraction(q.used_bytes, limit)))
+    Some((lang.tf("quota_used", &[("used", &size(lang, q.used_bytes)), ("total", &size(lang, limit))]), fraction(q.used_bytes, limit)))
 }
 
 #[cfg(test)]
@@ -45,6 +51,7 @@ mod tests {
         assert_eq!(bytes(1536), "1.5 KB");
         assert_eq!(bytes(250_000_000), "250 MB");
         assert_eq!(bytes(5_368_709_120), "5.4 GB");
+        assert_eq!(size(&Lang::from_setting("de"), 1536), "1,5 KB");
     }
     #[test]
     fn time_reads_naturally() {

@@ -256,6 +256,31 @@ pub enum OpenState {
     Stuck(Problem),
 }
 
+/// Where one file or folder of this disk stands, for a mark next to it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PathState {
+    /// The same on both sides.
+    Synced,
+    /// On its way, being read, or not looked at yet.
+    Pending,
+    /// It did not work, or cannot work until a person does something.
+    Problem,
+    /// It is never mirrored.
+    Excluded,
+}
+
+/// What [`Engine::look_up`] found.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Looked {
+    pub state: PathState,
+    /// How the server calls it, and the folder it is in there, once both sides know it.
+    pub id: Option<RemoteId>,
+    pub parent: Option<RemoteId>,
+    pub folder: bool,
+    /// Of a file: what it looked like when the engine last saw it. Another look on the disk means another change.
+    pub print: Option<Print>,
+}
+
 /// Something that is not done yet. Only for showing it: the engine does not read this back.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Open { pub path: String, pub work: Work, pub state: OpenState }
@@ -363,6 +388,53 @@ impl Engine {
             }
         }
         all
+    }
+
+    /// What one file or folder of this disk is, for a mark in the file manager. `path` goes from the top of the
+    /// mirrored folder, in the names of this disk. Only for showing it: nothing is decided or changed here.
+    pub fn look_up(&self, path: &[&str]) -> Looked {
+        let none = Looked { state: PathState::Pending, id: None, parent: None, folder: false, print: None };
+        if path.iter().any(|name| name::is_ignored(name)) { return Looked { state: PathState::Excluded, ..none }; }
+        let mut at = self.state.local.root();
+        for name in path {
+            // What was not noticed yet is on its way.
+            let Some(next) = self.state.local.named(at, name, self.config.folds) else { return none };
+            at = next;
+        }
+        let Some(node) = self.state.local.get(at) else {
+            // The top of the mirrored folder itself.
+            let state = if self.is_idle() && self.problems.is_empty() && self.failed.is_empty() { PathState::Synced } else if self.problems.is_empty() && self.failed.is_empty() { PathState::Pending } else { PathState::Problem };
+            return Looked { state, id: None, parent: None, folder: true, print: None };
+        };
+        let there = self.state.agreed.of_local(at);
+        let folder = node.kind == Kind::Folder;
+        let looked = |state| Looked {
+            state, folder, print: (!folder).then_some(node.print),
+            id: there.cloned(), parent: there.and_then(|id| self.state.remote.get(id)).map(|there| there.parent.clone()),
+        };
+        // Is `other` this node, or, for a folder, something in it?
+        let touches = |other: &Node| {
+            let local = match other {
+                Node::Here(id) => Some(*id),
+                Node::There(id) => self.state.agreed.get(id).map(|known| known.local),
+            };
+            match (local, other) {
+                (Some(local), _) => local == at || (folder && self.state.local.is_within(local, at)),
+                // Something the server has and this disk does not have yet.
+                (None, Node::There(id)) => folder && there.is_some_and(|mine| self.state.remote.is_within(id, mine) && !self.look().is_skipped(id)),
+                _ => false,
+            }
+        };
+        if self.problems.iter().any(|(node, _)| touches(node)) || self.failed.keys().any(touches) { return looked(PathState::Problem); }
+        let busy = self.running.values().filter(|one| one.lane.is_some()).any(|one| one.nodes.iter().any(touches))
+            || self.lanes.values().flatten().any(touches)
+            || self.staged.iter().any(|one| touches(&Node::There(one.0.clone())))
+            || self.settling.keys().any(touches);
+        if busy { return looked(PathState::Pending); }
+        match there {
+            Some(id) if self.look().step(&Node::There(id.clone())) == Step::Rest => looked(PathState::Synced),
+            _ => looked(PathState::Pending),
+        }
     }
 
     /// The way to a node as a person knows it: where it is on this disk, or where the server has it.
@@ -553,7 +625,7 @@ impl Engine {
                 Step::Do(action) => {
                     match &action {
                         Action::Trash { id } => many.trash += self.state.remote.below(id).iter().filter(|one| self.state.remote.get(one).is_some_and(|node| node.kind == Kind::File)).count(),
-                        Action::RemoveHere { id } if self.state.local.get(*id).is_some_and(|node| node.kind == Kind::File) => many.remove += 1,
+                        Action::RemoveHere { id } if self.state.local.get(*id).is_some_and(|node| node.kind == Kind::File) && !self.is_unwanted_here(*id) => many.remove += 1,
                         Action::UploadVersion { .. } => many.overwrite += 1,
                         _ => {}
                     }
@@ -579,8 +651,12 @@ impl Engine {
     }
     fn is_stopped(&self, action: &Action) -> bool {
         let Some(asked) = self.state.asked.filter(|asked| !asked.allowed) else { return false };
-        match action { Action::Trash { .. } => asked.trash > 0, Action::RemoveHere { .. } => asked.remove > 0, Action::UploadVersion { .. } => asked.overwrite > 0, _ => false }
+        match action { Action::Trash { .. } => asked.trash > 0, Action::RemoveHere { id } => asked.remove > 0 && !self.is_unwanted_here(*id), Action::UploadVersion { .. } => asked.overwrite > 0, _ => false }
     }
+
+    /// Is this in a folder a person said this computer should not have? Then it leaves because they chose so, and
+    /// only what the server has in the very same bytes leaves. Nothing has to be asked about that.
+    fn is_unwanted_here(&self, id: LocalId) -> bool { self.state.agreed.of_local(id).is_some_and(|there| self.look().is_skipped(there)) }
 
     fn fix(&mut self, fixes: Vec<Fix>) {
         for fix in fixes { self.put(match fix { Fix::Agree(id, agreed) => Record::Agree(id, agreed), Fix::Forget(id) => Record::Forget(id) }); }
@@ -685,6 +761,8 @@ impl Engine {
                 let ids: Vec<RemoteId> = self.state.agreed.iter().map(|(id, _)| id.clone()).collect();
                 for id in ids {
                     let gone = match self.look().step(&Node::There(id.clone())) {
+                        // What a person chose not to have here stays chosen.
+                        Step::Do(Action::RemoveHere { id: here }) if self.is_unwanted_here(here) => continue,
                         Step::Do(Action::Trash { id }) => self.state.remote.below(&id),
                         Step::Do(Action::RemoveHere { .. } | Action::UploadVersion { .. }) => vec![id],
                         _ => continue,

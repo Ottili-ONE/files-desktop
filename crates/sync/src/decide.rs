@@ -144,7 +144,7 @@ impl Look<'_> {
         }
     }
 
-    fn is_skipped(&self, id: &RemoteId) -> bool { !self.skipped.is_empty() && self.skipped.iter().any(|one| self.remote.is_within(id, one)) }
+    pub(crate) fn is_skipped(&self, id: &RemoteId) -> bool { !self.skipped.is_empty() && self.skipped.iter().any(|one| self.remote.is_within(id, one)) }
     fn there(&self, id: LocalId) -> Option<&RemoteId> { self.agreed.of_local(id) }
     fn on_disk(&self, name: &Name) -> Name { self.naming.to_disk(name) }
 

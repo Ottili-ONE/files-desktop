@@ -4,9 +4,10 @@ use crate::icon::{self, Badge};
 use crate::text::Shared;
 use crate::tray::{self, Cmd, Tray};
 use crate::{autostart, bump_text, install_text, notify, shell, sys, view};
-use crate::{BackupRow, DeviceRow, OnboardingWindow, PanelWindow, SettingsWindow, SpaceRow, SuggestRow};
-use ottili_files_core::api::{Api, Device, Space};
+use crate::{BackupRow, DeviceRow, FolderRow, OnboardingWindow, PanelWindow, SettingsWindow, SuggestRow};
+use ottili_files_core::api::{Api, Device};
 use ottili_files_core::backup;
+use ottili_files_core::choose;
 use ottili_files_core::config::{Env, Paths, Settings};
 use ottili_files_core::daemon::{self, Command, Handle, Status, Update};
 use ottili_files_core::error::Error;
@@ -17,6 +18,7 @@ use ottili_files_core::service::{self, LoginFailure};
 use ottili_files_core::store::{now_secs, Store};
 use slint::{ComponentHandle, Model as _, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,7 +42,8 @@ fn show_file(paths: &Paths) -> PathBuf { paths.data_dir.join("show-request") }
 enum Msg {
     Login(Result<(), LoginFailure>),
     Devices(Result<Vec<Device>, String>),
-    Spaces(Result<Vec<Space>, String>),
+    /// The spaces with their folders.
+    Folders(Result<Vec<choose::Tree>, String>),
     /// The door answered the rename capability probe: true when it knows the route.
     RenameCapable(bool),
     /// A rename finished: the name the server kept, or why it refused.
@@ -69,7 +72,12 @@ struct App {
     settings_win: RefCell<Option<SettingsWindow>>,
     onboarding: RefCell<Option<OnboardingWindow>>,
     login: RefCell<Option<Login>>,
-    spaces: RefCell<Vec<Space>>,
+    trees: RefCell<Vec<choose::Tree>>,
+    /// Why the list of folders is not there, if it could not be read.
+    trees_failed: Cell<bool>,
+    open_folders: RefCell<BTreeSet<String>>,
+    /// When a failed file was last announced.
+    said_failed: Cell<i64>,
     /// The last device list from the server: the account line and the rename box read their names from it.
     devices: RefCell<Vec<Device>>,
     /// `None`: the door has not answered the rename probe yet (or could not be asked); the
@@ -111,7 +119,10 @@ pub fn run(opts: Options) -> i32 {
         settings_win: RefCell::new(None),
         onboarding: RefCell::new(None),
         login: RefCell::new(None),
-        spaces: RefCell::new(vec![]),
+        trees: RefCell::new(vec![]),
+        trees_failed: Cell::new(false),
+        open_folders: RefCell::new(BTreeSet::new()),
+        said_failed: Cell::new(0),
         devices: RefCell::new(vec![]),
         rename_ok: Cell::new(None),
         suggestions: Rc::new(VecModel::default()),
@@ -160,7 +171,15 @@ impl App {
     }
 
     fn load_activity(&self) {
-        if let Some(st) = &self.store { self.model.borrow_mut().activity = st.recent(30).unwrap_or_default(); }
+        let Some(st) = &self.store else { return };
+        let mut m = self.model.borrow_mut();
+        m.activity = st.recent(60).unwrap_or_default();
+        m.conflicts_seen = st.kv_get("conflicts_seen").and_then(|v| v.parse().ok()).unwrap_or(0);
+        m.backup_switched_off = st.kv_get("backup_switched_off").as_deref() == Some("1");
+    }
+
+    fn remember(&self, key: &str, value: &str) {
+        if let Some(st) = &self.store { let _ = st.kv_set(key, value); }
     }
 
     /// The name a backup folder goes by, the same way the sync engine labels it.
@@ -177,17 +196,49 @@ impl App {
         slint::quit_event_loop().ok();
     }
 
-    fn forget_memory(&self) {
-        // The new engine keeps what would have been deleted, and nothing has to be forgotten for that.
-        #[cfg(unix)]
-        self.send(Command::KeepFiles);
-        #[cfg(unix)]
-        return;
-        #[allow(unreachable_code)]
+    /// "Keep the files" on the question about many deletions.
+    fn keep_files(&self) {
+        if cfg!(unix) { self.send(Command::KeepFiles); return; }
+        self.reset_memory();
+    }
+
+    /// Compare everything again, without deleting any file.
+    fn reset_memory(&self) {
+        if cfg!(unix) { self.send(Command::ResetMemory); return; }
         self.send(Command::Pause);
         if let Some(st) = &self.store { let _ = st.clear_all(); }
         self.send(Command::Reload);
         self.send(Command::Resume);
+    }
+
+    /// Show a file of the lists in the web app; the app itself if the server does not have it yet.
+    fn web_file(&self, path: &str) {
+        let url = self.daemon.borrow().as_ref().and_then(|d| d.board.lookup(&[PathBuf::from(path)]).pop().and_then(|i| i.url));
+        sys::open_url(&url.unwrap_or_else(|| self.env.base_url()));
+    }
+
+    fn notice_action(self: &Rc<Self>, id: &str, first: bool) {
+        match id {
+            "quota" => { sys::open_url(&self.env.base_url()); }
+            "folder" => self.show_settings_at(1),
+            "backup-account" => {
+                self.remember("backup_switched_off", "");
+                if first { self.show_settings_at(2); }
+            }
+            _ => {
+                let Some(number) = id.strip_prefix("conflict:") else { return };
+                if first {
+                    let m = self.model.borrow();
+                    if let Some(a) = m.activity.iter().find(|a| a.id.to_string() == number) {
+                        // The copy of this computer lies next to the file of the name.
+                        sys::reveal(&view::local_of(&m.root, &a.path));
+                    }
+                }
+                self.remember("conflicts_seen", number);
+            }
+        }
+        self.load_activity();
+        self.refresh();
     }
 
     // ───────────────────────────── the periodic tick ─────────────────────────────
@@ -216,14 +267,20 @@ impl App {
                     }
                     m.status = s;
                 }
-                Update::Item { kind, path, .. } => {
+                Update::Item { kind, path, ok, .. } => {
                     reload_activity = true;
+                    // A backup file that did not go up is not part of any status: say it, but not for every round.
+                    if !ok && kind == "error" && now_secs() - self.said_failed.get() > 3600 {
+                        self.said_failed.set(now_secs());
+                        say.push(lang.t("notify_error"));
+                    }
                     if kind == "conflict" {
                         let name = Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(path);
                         say.push(lang.tf("notify_conflict", &[("name", &name)]));
                     }
                 }
                 Update::Quota(q) => m.quota = Some(q),
+                Update::BackupState => { backup_done = true; reload_activity = true; }
                 Update::Files { files, more } => { m.files = files; m.more = more; }
                 Update::Held(h) => {
                     if h > 0 && m.held == 0 { say.push(lang.t("notify_held")); }
@@ -266,6 +323,12 @@ impl App {
 
     fn refresh(&self) {
         let lang = self.l();
+        let settings = self.settings();
+        {
+            let mut m = self.model.borrow_mut();
+            m.root = settings.effective_sync_root(self.env);
+            m.paused_until = settings.paused_until;
+        }
         if let Some(p) = self.panel.borrow().as_ref() { view::fill_panel(p, &self.model.borrow(), &lang, self.staging(), now_secs()); }
         if let Some(t) = self.tray.borrow().as_ref() { t.update(&self.tray_model()); }
     }
@@ -273,7 +336,7 @@ impl App {
     fn tray_model(&self) -> tray::Model {
         let lang = self.l();
         let m = self.model.borrow();
-        let h = view::headline(&m.status, &lang, now_secs());
+        let h = view::headline(&m.status, m.paused_until, &lang, now_secs());
         tray::Model {
             status: h.headline,
             paused: m.status == Status::Paused,
@@ -320,9 +383,10 @@ impl App {
                     self.fill_settings(w); // the account line shows this computer's name as the server knows it
                 }
             }
-            Msg::Spaces(res) => {
-                *self.spaces.borrow_mut() = res.unwrap_or_default();
-                if let Some(w) = self.settings_win.borrow().as_ref() { self.fill_spaces(w); }
+            Msg::Folders(res) => {
+                self.trees_failed.set(res.is_err());
+                if let Ok(trees) = res { *self.trees.borrow_mut() = trees; }
+                if let Some(w) = self.settings_win.borrow().as_ref() { self.fill_folders(w); }
             }
             Msg::RenameCapable(ok) => {
                 self.rename_ok.set(Some(ok));
@@ -462,7 +526,7 @@ impl App {
         if self.suggestions.row_count() == 0 {
             let lang = self.l();
             for s in backup::suggestions() {
-                self.suggestions.push(SuggestRow { name: lang.t(&format!("backup_name_{}", s.key)).into(), path: s.path.to_string_lossy().to_string().into(), checked: false });
+                self.suggestions.push(SuggestRow { name: lang.t(&format!("backup_name_{}", s.key)).into(), path: s.path.to_string_lossy().to_string().into(), checked: false, icon: s.key.into() });
             }
         }
         w.set_suggestions(ModelRc::from(self.suggestions.clone()));
@@ -511,7 +575,7 @@ impl App {
             let known = (0..app.suggestions.row_count()).find(|i| app.suggestions.row_data(*i).map(|r| r.path.as_str() == text).unwrap_or(false));
             match known {
                 Some(i) => { if let Some(mut r) = app.suggestions.row_data(i) { r.checked = true; app.suggestions.set_row_data(i, r); } }
-                None => app.suggestions.push(SuggestRow { name: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| text.clone()).into(), path: text.into(), checked: true }),
+                None => app.suggestions.push(SuggestRow { name: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| text.clone()).into(), path: text.into(), checked: true, icon: "folder".into() }),
             }
             app.backup_hint(&w, None);
         } });
@@ -546,13 +610,13 @@ impl App {
         for i in 0..self.suggestions.row_count() {
             if let Some(r) = self.suggestions.row_data(i) {
                 let p = PathBuf::from(r.path.to_string());
-                if r.checked && backup::check_source(&p, &root).is_ok() { picked.push(backup::folder_for(&p)); }
+                if r.checked && backup::check_source(&p, &root).is_ok() { picked.push(p); }
             }
         }
         let on = self.settings().autostart;
         self.edit(|s| {
             s.sync_root = Some(root.clone());
-            for b in picked { if !s.backups.iter().any(|x| x.id == b.id) { s.backups.push(b); } }
+            for path in &picked { backup::add(&mut s.backups, path); }
             s.paused = false;
             s.onboarded = true;
         });
@@ -574,7 +638,8 @@ impl App {
             if slot.is_none() { *slot = Some(self.make_panel()); }
             slot.as_ref().unwrap().clone_strong()
         };
-        view::fill_panel(&w, &self.model.borrow(), &self.l(), self.staging(), now_secs());
+        w.set_pause_menu(false);
+        self.refresh();
         let _ = w.show();
     }
 
@@ -587,12 +652,16 @@ impl App {
         w.on_open_folder({ let app = app.clone(); move || app.open_folder() });
         w.on_open_web({ let app = app.clone(); move || { sys::open_url(&app.env.base_url()); } });
         w.on_sync_now({ let app = app.clone(); move || app.send(Command::SyncNow) });
-        w.on_toggle_pause({ let app = app.clone(); move || app.toggle_pause() });
         w.on_open_settings({ let app = app.clone(); move || app.show_settings() });
         w.on_sign_in({ let app = app.clone(); move || app.sign_in() });
         w.on_quit({ let app = app.clone(); move || app.quit() });
         w.on_confirm_deletions({ let app = app.clone(); move || { app.send(Command::ConfirmDeletions); app.model.borrow_mut().held = 0; app.refresh(); } });
-        w.on_keep_files({ let app = app.clone(); move || { app.forget_memory(); app.model.borrow_mut().held = 0; app.refresh(); } });
+        w.on_keep_files({ let app = app.clone(); move || { app.keep_files(); app.model.borrow_mut().held = 0; app.refresh(); } });
+        w.on_resume({ let app = app.clone(); move || app.send(Command::Resume) });
+        w.on_pause_for({ let app = app.clone(); move |hours| app.send(if hours > 0 { Command::PauseFor(hours as u32) } else { Command::Pause }) });
+        w.on_notice_action({ let app = app.clone(); move |id, first| app.notice_action(id.as_str(), first) });
+        w.on_show_file(|path| sys::reveal(Path::new(path.as_str())));
+        w.on_web_file({ let app = app.clone(); move |path| app.web_file(path.as_str()) });
         w.window().on_close_requested({ let app = app.clone(); move || {
             // with no tray icon there would be no way back to the window, so closing it ends the app
             if app.tray.borrow().is_none() { app.quit(); }
@@ -605,6 +674,11 @@ impl App {
 // ───────────────────────────── settings ─────────────────────────────
 
 impl App {
+    fn show_settings_at(self: &Rc<Self>, tab: i32) {
+        self.show_settings();
+        if let Some(w) = self.settings_win.borrow().as_ref() { w.set_tab(tab); }
+    }
+
     fn show_settings(self: &Rc<Self>) {
         if !self.settings().onboarded { self.show_onboarding(false); return; }
         let w = {
@@ -624,20 +698,22 @@ impl App {
         let Some(api) = self.api() else { return };
         let probe = self.rename_ok.get().is_none();
         let tx = self.msg_tx.clone();
+        let lang = self.l();
         std::thread::spawn(move || {
             if probe {
                 // Offline or another refusal is not "unsupported": leave the question open and ask again later.
                 if let Ok(supported) = api.device_rename_supported() { let _ = tx.send(Msg::RenameCapable(supported)); }
             }
             let _ = tx.send(Msg::Devices(api.devices().map_err(|e| e.to_string())));
-            let _ = tx.send(Msg::Spaces(api.overview(None).map(|o| o.spaces).map_err(|e| e.to_string())));
+            let _ = tx.send(Msg::Folders(folder_trees(&api, lang)));
         });
     }
 
     fn device_row(&self, d: Device) -> DeviceRow {
         let lang = self.l();
         let seen = chrono::DateTime::parse_from_rfc3339(&d.last_seen_at).map(|t| fmt::ago(&lang, t.timestamp(), now_secs())).unwrap_or_default();
-        DeviceRow { id: d.id.into(), name: d.name.into(), os: d.os.into(), seen: seen.into(), current: d.current }
+        let (os, desktop) = match d.os.as_str() { "windows" => ("Windows", true), "macos" => ("macOS", false), "linux" => ("Linux", false), other => (other, false) };
+        DeviceRow { id: d.id.into(), name: d.name.into(), os: os.into(), seen: seen.into(), current: d.current, desktop }
     }
 
     /// Close the rename line, wherever it is.
@@ -654,12 +730,74 @@ impl App {
         });
     }
 
-    fn fill_spaces(&self, w: &SettingsWindow) {
+    fn fill_folders(&self, w: &SettingsWindow) {
         let s = self.settings();
-        let spaces = self.spaces.borrow();
-        let names = service::space_folder_names(&spaces, &self.l());
-        let rows: Vec<SpaceRow> = spaces.iter().zip(names).map(|(sp, name)| SpaceRow { id: sp.id.clone().into(), name: name.into(), included: !s.excluded_spaces.contains(&sp.id) }).collect();
-        w.set_spaces(ModelRc::new(VecModel::from(rows)));
+        let trees = self.trees.borrow();
+        let rows: Vec<FolderRow> = choose::lines(&trees, &self.open_folders.borrow(), &s.excluded_spaces, &s.excluded_folders).into_iter()
+            .map(|l| FolderRow { id: l.id.into(), name: l.name.into(), depth: l.depth as i32, checked: l.checked, expandable: l.expandable, expanded: l.expanded })
+            .collect();
+        let note = if !rows.is_empty() { String::new() } else if self.trees_failed.get() { self.l().t("sync_folders_failed") } else { self.l().t("sync_loading") };
+        w.set_folders_note(note.into());
+        w.set_folders(ModelRc::new(VecModel::from(rows)));
+    }
+
+    /// The folders that can be saved: Desktop, Documents and Pictures of this computer, then what was added.
+    fn backup_rows(&self, s: &Settings) -> Vec<BackupRow> {
+        let lang = self.l();
+        let now = now_secs();
+        let names = backup::display_names(&s.backups);
+        let kv = |what: &str, id: &str| self.store.as_ref().and_then(|st| st.kv_get(&format!("backup_{what}:backup:{id}"))).filter(|v| !v.is_empty());
+        let row = |name: String, path: &Path, icon: &str, entry: Option<usize>, custom: bool| {
+            let b = entry.map(|i| &s.backups[i]);
+            let enabled = b.is_some_and(|b| b.enabled);
+            let id = b.map(|b| b.id.clone()).unwrap_or_default();
+            let ago = |v: String| v.parse::<i64>().ok().map(|at| fmt::ago(&lang, at, now));
+            let (state, tone) = if !enabled {
+                (if b.is_some() { lang.t("backup_state_off") } else { String::new() }, "off")
+            } else if kv("running", &id).is_some() {
+                (lang.t("backup_state_running"), "busy")
+            } else if let Some(why) = kv("error", &id) {
+                (lang.t(match why.as_str() { "folder_missing" => "backup_state_missing", "offline" => "err_offline", _ => "backup_state_error" }), "problem")
+            } else if let Some(count) = kv("held", &id) {
+                (lang.tf("backup_state_held", &[("count", &count)]), "ok")
+            } else if let Some(checked) = kv("checked", &id).and_then(ago) {
+                let saved = kv("last", &id).and_then(ago);
+                (match saved {
+                    Some(saved) => lang.tf("backup_state_ok_saved", &[("time", &checked), ("saved", &saved)]),
+                    None => lang.tf("backup_state_ok", &[("time", &checked)]),
+                }, "ok")
+            } else {
+                (lang.t("backup_state_waiting"), "busy")
+            };
+            BackupRow {
+                id: id.into(), name: name.into(), path: path.to_string_lossy().into_owned().into(), icon: icon.into(), enabled,
+                keep_deleted: b.is_none_or(|b| b.keep_deleted), state: state.into(), tone: tone.into(), custom,
+            }
+        };
+        let standard = backup::suggestions();
+        let mut rows: Vec<BackupRow> = standard.iter().map(|known| {
+            let entry = s.backups.iter().position(|b| b.path == known.path && !b.removed);
+            row(lang.t(&format!("backup_name_{}", known.key)), &known.path, known.key, entry, false)
+        }).collect();
+        for (i, b) in s.backups.iter().enumerate().filter(|(_, b)| !b.removed && !standard.iter().any(|k| k.path == b.path)) {
+            rows.push(row(names[i].clone(), &b.path, "folder", Some(i), true));
+        }
+        rows
+    }
+
+    /// Switch the backup of one folder on or off, or add it.
+    fn set_backup(&self, path: &Path, on: bool) {
+        if on {
+            let root = self.settings().effective_sync_root(self.env);
+            if let Err(why) = backup::check_source(path, &root) {
+                self.warn(&self.l().t(if why == "overlaps_sync_folder" { "backup_err_overlap" } else { "backup_err_invalid" }));
+                return;
+            }
+            self.remember("backup_switched_off", "");
+            self.edit(|s| backup::add(&mut s.backups, path));
+        } else {
+            self.edit(|s| backup::turn_off(&mut s.backups, path));
+        }
     }
 
     fn fill_settings(&self, w: &SettingsWindow) {
@@ -677,18 +815,8 @@ impl App {
         } else { s.device_name.clone() };
         w.set_account_line(view::account_line(signed_in, &shown, &lang).into());
         w.set_sync_folder(s.effective_sync_root(self.env).to_string_lossy().to_string().into());
-        self.fill_spaces(w);
-        let names = backup::display_names(&s.backups);
-        let now = now_secs();
-        let last_of = |id: &str| self.store.as_ref()
-            .and_then(|st| st.kv_get(&format!("backup_last:backup:{id}")))
-            .and_then(|v| v.parse::<i64>().ok())
-            .map(|at| lang.tf("backup_last", &[("time", &fmt::ago(&lang, at, now))]))
-            .unwrap_or_default();
-        let rows: Vec<BackupRow> = s.backups.iter().zip(names).map(|(b, name)| BackupRow {
-            id: b.id.clone().into(), name: name.into(), path: b.path.to_string_lossy().to_string().into(), enabled: b.enabled, keep_deleted: b.keep_deleted, last: last_of(&b.id).into(),
-        }).collect();
-        w.set_backups(ModelRc::new(VecModel::from(rows)));
+        self.fill_folders(w);
+        w.set_backups(ModelRc::new(VecModel::from(self.backup_rows(&s))));
         w.set_backup_where(lang.tf("backup_where", &[("path", &format!("{}/{}", backup::BACKUP_ROOT, s.device_name))]).into());
         let mut names: Vec<SharedString> = vec![lang.t("general_language_system").into()];
         names.extend(i18n::languages().into_iter().map(|(_, n)| SharedString::from(n)));
@@ -770,28 +898,31 @@ impl App {
             app.move_root(target);
             if let Some(w) = weak.upgrade() { app.fill_settings(&w); }
         } });
-        w.on_toggle_space({ let (app, weak) = (app.clone(), weak.clone()); move |i, included| {
-            let Some(id) = app.spaces.borrow().get(i as usize).map(|s| s.id.clone()) else { return };
-            app.edit(|s| { s.excluded_spaces.retain(|x| *x != id); if !included { s.excluded_spaces.push(id.clone()); } });
-            if let Some(w) = weak.upgrade() { app.fill_spaces(&w); }
+        w.on_open_sync_folder({ let app = app.clone(); move || app.open_folder() });
+        w.on_toggle_folder({ let (app, weak) = (app.clone(), weak.clone()); move |id, on| {
+            let trees = app.trees.borrow().clone();
+            app.edit(|s| choose::set(&trees, &mut s.excluded_spaces, &mut s.excluded_folders, id.as_str(), on));
+            if let Some(w) = weak.upgrade() { app.fill_folders(&w); }
+        } });
+        w.on_expand_folder({ let (app, weak) = (app.clone(), weak.clone()); move |id| {
+            { let mut open = app.open_folders.borrow_mut(); if !open.remove(id.as_str()) { open.insert(id.to_string()); } }
+            if let Some(w) = weak.upgrade() { app.fill_folders(&w); }
         } });
         w.on_add_backup({ let (app, weak) = (app.clone(), weak.clone()); move || {
             let Some(path) = app.pick_folder() else { return };
-            let lang = app.l();
-            let s = app.settings();
-            if let Err(why) = backup::check_source(&path, &s.effective_sync_root(app.env)) {
-                app.warn(&lang.t(if why == "overlaps_sync_folder" { "backup_err_overlap" } else { "backup_err_invalid" }));
-                return;
-            }
-            let b = backup::folder_for(&path);
-            if s.backups.iter().any(|x| x.id == b.id) { app.warn(&lang.t("backup_err_twice")); return; }
-            app.edit(|s| s.backups.push(b));
+            if app.settings().backups.iter().any(|x| x.path == path && x.enabled) { app.warn(&app.l().t("backup_err_twice")); return; }
+            app.set_backup(&path, true);
+            if let Some(w) = weak.upgrade() { app.fill_settings(&w); }
+        } });
+        w.on_set_backup({ let (app, weak) = (app.clone(), weak.clone()); move |path, on| {
+            app.set_backup(Path::new(path.as_str()), on);
             if let Some(w) = weak.upgrade() { app.fill_settings(&w); }
         } });
         w.on_remove_backup({ let (app, weak) = (app.clone(), weak.clone()); move |id| {
-            app.edit(|s| s.backups.retain(|b| b.id != id.as_str()));
+            app.edit(|s| backup::remove(&mut s.backups, id.as_str()));
             if let Some(w) = weak.upgrade() { app.fill_settings(&w); }
         } });
+        w.on_quit({ let app = app.clone(); move || app.quit() });
         w.on_toggle_backup_keep({ let (app, weak) = (app.clone(), weak.clone()); move |id, keep| {
             app.edit(|s| { if let Some(b) = s.backups.iter_mut().find(|b| b.id == id.as_str()) { b.keep_deleted = keep; } });
             if let Some(w) = weak.upgrade() { app.fill_settings(&w); }
@@ -817,7 +948,7 @@ impl App {
         } });
         w.on_open_log({ let app = app.clone(); move || sys::open_file(&app.paths.log_file()) });
         w.on_open_data({ let app = app.clone(); move || sys::open_path(&app.paths.data_dir) });
-        w.on_reset_memory({ let app = app.clone(); move || app.forget_memory() });
+        w.on_reset_memory({ let app = app.clone(); move || app.reset_memory() });
         w.window().on_close_requested(|| slint::CloseRequestResponse::HideWindow);
         w
     }
@@ -832,8 +963,9 @@ impl App {
         let moved = old.is_dir() && !new.exists() && new.parent().map(|p| p.is_dir()).unwrap_or(false) && std::fs::rename(&old, &new).is_ok();
         if !moved {
             if std::fs::create_dir_all(&new).is_err() { self.warn(&lang.t("folder_err_invalid")); self.send(Command::Resume); return; }
-            // the old folder stays untouched; the new one is compared with the server from scratch
-            if let Some(st) = &self.store { let _ = st.clear_all(); }
+            // the old folder stays untouched; the new one is compared with the server from scratch. The engine of
+            // Linux and macOS notices the new place itself.
+            if cfg!(not(unix)) { if let Some(st) = &self.store { let _ = st.clear_all(); } }
         }
         let _ = shell::unlink(self.env, &self.paths, &old);
         self.edit(|s| { s.sync_root = Some(new.clone()); s.paused = false; });
@@ -844,6 +976,17 @@ impl App {
     fn link_shell(&self, root: &Path) {
         if let Err(e) = shell::link(self.env, &self.paths, root) { eprintln!("Ottili Files: file manager integration: {e}"); }
     }
+}
+
+/// Every space with its folders. The place the backups are stored in is not offered: it is never mirrored.
+fn folder_trees(api: &Api, lang: Lang) -> Result<Vec<choose::Tree>, String> {
+    let spaces = api.overview(None).map_err(|e| e.to_string())?.spaces;
+    let names = service::space_folder_names(&spaces, &lang);
+    spaces.into_iter().zip(names).map(|(space, name)| {
+        let mut folders = api.overview(Some(&space.id)).map_err(|e| e.to_string())?.listing.folders;
+        if space.kind == "private" { folders.retain(|f| !(f.parent_id.is_none() && f.name == backup::BACKUP_ROOT)); }
+        Ok(choose::Tree { id: space.id, name, folders })
+    }).collect()
 }
 
 // ───────────────────────────── headless E2E driver ─────────────────────────────
@@ -982,7 +1125,10 @@ pub mod e2e {
             settings_win: RefCell::new(None),
             onboarding: RefCell::new(None),
             login: RefCell::new(None),
-            spaces: RefCell::new(vec![]),
+            trees: RefCell::new(vec![]),
+        trees_failed: Cell::new(false),
+        open_folders: RefCell::new(BTreeSet::new()),
+        said_failed: Cell::new(0),
             devices: RefCell::new(vec![]),
             rename_ok: Cell::new(None),
             suggestions: Rc::new(VecModel::default()),

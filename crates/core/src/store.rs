@@ -46,6 +46,15 @@ impl Store {
         for row in rows { let (p, b) = row?; map.insert(p, b); }
         Ok(map)
     }
+    /// What one path of a pair looked like when it was last sent.
+    pub fn entry(&self, pair: &str, path: &str) -> Option<Base> {
+        self.db().query_row("SELECT kind, remote_id, remote_version, remote_digest, local_digest, size, mtime_ns FROM entries WHERE pair_id = ?1 AND path = ?2", params![pair, path], |r| Ok(Base {
+            kind: Kind::parse(&r.get::<_, String>(0)?), remote_id: r.get(1)?, remote_version: r.get(2)?, remote_digest: r.get(3)?, local_digest: r.get(4)?,
+            size: r.get::<_, i64>(5)? as u64, mtime_ns: r.get(6)?,
+        })).ok()
+    }
+    pub fn has_entries(&self, pair: &str) -> bool { self.db().query_row("SELECT 1 FROM entries WHERE pair_id = ?1 LIMIT 1", params![pair], |_| Ok(())).is_ok() }
+
     pub fn put(&self, pair: &str, path: &str, b: &Base) -> Result<()> {
         self.db().execute(
             "INSERT OR REPLACE INTO entries(pair_id,path,kind,remote_id,remote_version,remote_digest,local_digest,size,mtime_ns) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",

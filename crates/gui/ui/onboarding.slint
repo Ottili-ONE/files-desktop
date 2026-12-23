@@ -1,0 +1,201 @@
+// The first run: welcome, sign in, the folder, what to save, done.
+import { Palette } from "std-widgets.slint";
+import { Tr, Theme, Icons } from "theme.slint";
+import { Label, Muted, Divider, Button, Icon, Badge, Bubble, Card, Switch, TextField, Logo, ProgressBar, Scroll } from "widgets.slint";
+
+export struct SuggestRow { name: string, path: string, checked: bool, icon: string }
+
+component Head inherits VerticalLayout {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> body;
+    spacing: 10px;
+    HorizontalLayout { alignment: center; Bubble { size: 72px; icon: root.icon; } }
+    Rectangle { height: 4px; }
+    Text { text: root.title; font-size: 21px; font-weight: 700; color: Theme.text; horizontal-alignment: center; wrap: word-wrap; }
+    if root.body != "": Text { text: root.body; font-size: 14px; color: Theme.text-muted; horizontal-alignment: center; wrap: word-wrap; }
+}
+
+component Point inherits HorizontalLayout {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> body;
+    spacing: 14px;
+    VerticalLayout { alignment: center; Bubble { size: 38px; icon: root.icon; } }
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        horizontal-stretch: 1;
+        Text { text: root.title; font-size: 14px; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+        Muted { text: root.body; }
+    }
+}
+
+export component OnboardingWindow inherits Window {
+    init => { Palette.color-scheme = ColorScheme.light; }
+    title: Tr.t("app_name");
+    icon: root.mark;
+    preferred-width: 520px;
+    preferred-height: 640px;
+    min-width: 500px;
+    min-height: 620px;
+    background: Theme.bg;
+
+    in property <image> mark;
+    in property <bool> staging;
+    in-out property <int> step: 0;          // 0 welcome, 1 sign in, 2 folder, 3 backup, 4 done
+    in property <int> signin: 0;            // 0 not started, 1 waiting, 2 failed
+    in property <string> signin_error;
+    in property <string> signin_url;        // pairing address, shown when the browser stayed shut
+    in property <bool> signin_browser: true; // false when the system refused to open a browser
+    in-out property <string> folder;
+    in property <string> folder_error;
+    in property <[SuggestRow]> suggestions;
+    in property <string> backup_hint;
+
+    callback start_signin();
+    callback cancel_signin();
+    callback reopen_browser();
+    callback choose_folder();
+    callback folder_edited(string);
+    callback toggle_suggestion(int, bool);
+    callback add_backup_folder();
+    callback skip_backup();
+    callback to_step(int);
+    callback finish(bool);
+
+    VerticalLayout {
+        // where in the setup this is
+        HorizontalLayout {
+            height: 40px;
+            padding-top: 18px;
+            alignment: center;
+            spacing: 7px;
+            for i in [1, 2, 3]: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 7px;
+                    width: i == root.step ? 22px : 7px;
+                    border-radius: 3.5px;
+                    background: root.step == 0 || root.step == 4 ? transparent : i <= root.step ? Theme.accent : Theme.bg-emphasis;
+                }
+            }
+        }
+
+        VerticalLayout {
+            padding-left: 44px;
+            padding-right: 44px;
+            vertical-stretch: 1;
+            alignment: center;
+            spacing: 22px;
+
+            if root.step == 0: VerticalLayout {
+                spacing: 12px;
+                HorizontalLayout { alignment: center; Logo { source: root.mark; size: 88px; } }
+                Text { text: Tr.t("welcome_title"); font-size: 23px; font-weight: 700; color: Theme.text; horizontal-alignment: center; wrap: word-wrap; }
+                if root.staging: HorizontalLayout { alignment: center; Badge { text: Tr.t("staging_badge"); ink: Theme.warning; fill: Theme.warning-soft; } }
+            }
+            if root.step == 0: VerticalLayout {
+                spacing: 18px;
+                Point { icon: Icons.sync; title: Tr.t("welcome_sync_title"); body: Tr.t("welcome_sync_body"); }
+                Point { icon: Icons.shield; title: Tr.t("welcome_backup_title"); body: Tr.t("welcome_backup_body"); }
+                Point { icon: Icons.check; title: Tr.t("welcome_marks_title"); body: Tr.t("welcome_marks_body"); }
+            }
+
+            if root.step == 1: Head {
+                icon: Icons.globe;
+                title: Tr.t("signin_title");
+                // When the system refused to open a browser, the window says so instead of pointing at a browser.
+                body: root.signin == 0 ? Tr.t("signin_button") : (root.signin_browser ? Tr.t("signin_body") : Tr.t("signin_no_browser"));
+            }
+            if root.step == 1 && root.signin == 1: VerticalLayout {
+                spacing: 14px;
+                HorizontalLayout {
+                    alignment: center; spacing: 8px;
+                    VerticalLayout { alignment: center; Icon { d: Icons.sync; tint: Theme.accent; size: 16px; } }
+                    Muted { text: root.signin_browser ? Tr.t("signin_waiting") : Tr.t("signin_waiting_any_browser"); wrap: no-wrap; }
+                }
+                // The pairing address: when no browser opened on its own, it can still be typed into any browser.
+                // Read-only so it can be selected and copied but not mistyped.
+                if root.signin_url != "": VerticalLayout {
+                    spacing: 6px;
+                    Muted { text: Tr.t("signin_url_hint"); horizontal-alignment: center; }
+                    TextField { text: root.signin_url; read-only: true; }
+                }
+                HorizontalLayout { alignment: center; Button { text: Tr.t("signin_reopen"); clicked => { root.reopen_browser(); } } }
+            }
+            if root.step == 1 && root.signin == 2: Rectangle {
+                background: Theme.danger-soft;
+                border-radius: Theme.radius-lg;
+                VerticalLayout { padding: 14px; Text { text: root.signin_error; color: Theme.danger; font-size: 13.5px; wrap: word-wrap; horizontal-alignment: center; } }
+            }
+
+            if root.step == 2: Head { icon: Icons.folder; title: Tr.t("folder_title"); body: Tr.t("folder_body"); }
+            if root.step == 2: VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { text <=> root.folder; edited(t) => { root.folder_edited(t); } }
+                    Button { text: Tr.t("folder_change"); clicked => { root.choose_folder(); } }
+                }
+                if root.folder_error != "": Text { text: root.folder_error; color: Theme.danger; font-size: 12.5px; wrap: word-wrap; }
+            }
+
+            if root.step == 3: Head { icon: Icons.shield; title: Tr.t("backup_title"); body: Tr.t("backup_body"); }
+            if root.step == 3: VerticalLayout {
+                spacing: 8px;
+                Card {
+                    Scroll {
+                        height: min(4, root.suggestions.length) * 52px;
+                        for s[i] in root.suggestions: Rectangle {
+                            height: 52px;
+                            if i > 0: Rectangle { x: 14px; y: 0; width: parent.width - 28px; height: 1px; background: Theme.border; }
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                spacing: 12px;
+                                VerticalLayout { alignment: center; Icon { d: s.icon == "desktop" ? Icons.monitor : s.icon == "documents" ? Icons.document : s.icon == "pictures" ? Icons.image : Icons.folder; tint: Theme.accent; size: 20px; } }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Label { text: s.name; font-size: 13.5px; font-weight: 600; }
+                                    Label { text: s.path; font-size: 12px; color: Theme.text-muted; }
+                                }
+                                VerticalLayout { alignment: center; Switch { checked: s.checked; label: s.name; toggled => { root.toggle_suggestion(i, self.checked); } } }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout { alignment: center; Button { kind: "ghost"; icon: Icons.plus; text: Tr.t("backup_add"); clicked => { root.add_backup_folder(); } } }
+                Muted { text: root.backup_hint; font-size: 12px; horizontal-alignment: center; }
+            }
+
+            if root.step == 4: Head { icon: Icons.check; title: Tr.t("done_title"); body: Tr.t("done_body"); }
+            if root.step == 4: VerticalLayout {
+                spacing: 18px;
+                Point { icon: Icons.folder; title: Tr.t("done_folder_title"); body: root.folder; }
+                Point { icon: Icons.settings; title: Tr.t("done_settings_title"); body: Tr.t("done_settings_body"); }
+            }
+        }
+
+        Divider { }
+        Rectangle {
+            height: 66px;
+            background: Theme.bg-subtle;
+            HorizontalLayout {
+                padding: 16px;
+                spacing: 8px;
+                if root.step == 1 && root.signin == 1: Button { kind: "ghost"; text: Tr.t("signin_cancel"); clicked => { root.cancel_signin(); } }
+                if root.step == 2 || root.step == 3: Button { kind: "ghost"; text: Tr.t("folder_back"); clicked => { root.to_step(root.step - 1); } }
+                Rectangle { horizontal-stretch: 1; }
+                if root.step == 0: Button { kind: "primary"; text: Tr.t("welcome_start"); clicked => { root.to_step(1); root.start_signin(); } }
+                if root.step == 1 && root.signin != 1: Button { kind: "primary"; text: Tr.t("signin_button"); clicked => { root.start_signin(); } }
+                if root.step == 2: Button { kind: "primary"; text: Tr.t("folder_continue"); enabled: root.folder != "" && root.folder_error == ""; clicked => { root.to_step(3); } }
+                if root.step == 3: Button { kind: "ghost"; text: Tr.t("backup_not_now"); clicked => { root.skip_backup(); root.to_step(4); } }
+                if root.step == 3: Button { kind: "primary"; text: Tr.t("backup_continue"); clicked => { root.to_step(4); } }
+                if root.step == 4: Button { text: Tr.t("done_open_folder"); clicked => { root.finish(true); } }
+                if root.step == 4: Button { kind: "primary"; text: Tr.t("done_finish"); clicked => { root.finish(false); } }
+            }
+        }
+    }
+}

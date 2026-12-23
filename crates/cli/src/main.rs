@@ -125,7 +125,7 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
                 // The same rule as the window lives in core, so both faces can never drift apart.
                 if let Some((text, _)) = fmt::quota_line(&q, &lang) { out!("{text}"); }
             } }
-            for b in &svc.settings.backups {
+            for b in svc.settings.backups.iter().filter(|b| !b.removed) {
                 let last = svc.store.kv_get(&format!("backup_last:backup:{}", b.id))
                     .and_then(|v| v.parse::<i64>().ok())
                     .map(|at| format!("  · {}", lang.tf("backup_last", &[("time", &fmt::ago(&lang, at, now_secs()))])))
@@ -198,10 +198,10 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
             Ok(())
         }
         ["backup", "list"] => {
-            if settings.backups.is_empty() { out!("{}", lang.t("backup_empty")); }
+            if settings.backups.iter().all(|b| b.removed) { out!("{}", lang.t("backup_empty")); }
             let store = Store::open(&paths.state_db()).ok();
             let now = now_secs();
-            for b in &settings.backups {
+            for b in settings.backups.iter().filter(|b| !b.removed) {
                 let last = store.as_ref()
                     .and_then(|st| st.kv_get(&format!("backup_last:backup:{}", b.id)))
                     .and_then(|v| v.parse::<i64>().ok())
@@ -220,7 +220,7 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
             let root = settings.effective_sync_root(env);
             if let Err(why) = backup::check_source(&path, &root) { eprintln!("{}", lang.tf("cli_error", &[("message", why)])); return Err(()); }
             let base = settings.clone();
-            if !settings.backups.iter().any(|b| b.path == path) { settings.backups.push(backup::folder_for(&path)); }
+            backup::add(&mut settings.backups, &path);
             ottili_files_core::config::save_merged(&paths.settings_file(), &base, &settings).map_err(fail)?;
             out!("{}", lang.tf("cli_backup_added", &[("path", &path.display().to_string())]));
             Ok(())
@@ -228,7 +228,8 @@ fn run(env: Env, lang_arg: Option<String>, args: Vec<String>) -> Result<(), ()> 
         ["backup", "remove", folder] => {
             let path = absolute(folder);
             let base = settings.clone();
-            settings.backups.retain(|b| b.path != path);
+            let found: Vec<String> = settings.backups.iter().filter(|b| b.path == path).map(|b| b.id.clone()).collect();
+            for id in found { backup::remove(&mut settings.backups, &id); }
             ottili_files_core::config::save_merged(&paths.settings_file(), &base, &settings).map_err(fail)?;
             out!("{}", lang.tf("cli_backup_removed", &[("path", &path.display().to_string())]));
             Ok(())

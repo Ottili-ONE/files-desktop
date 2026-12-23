@@ -208,3 +208,26 @@ fn something_moved_into_a_folder_this_computer_should_not_have() {
     story.rest();
     assert_eq!(story.disk(1), story.server());
 }
+
+/// Unticking a large folder is a choice, not an accident: nothing is asked, nothing on the server is touched, and
+/// what was written there and not sent yet goes up first.
+#[test]
+fn a_large_folder_that_is_unticked_leaves_without_a_question_and_loses_nothing() {
+    let mut story = Story::new(2, |n, config| { config.folds = n == 1; config.brake_files = 3; config.brake_share = 10; });
+    story.folder(0, "big");
+    story.folder(0, "other");
+    let old: Vec<_> = (0..12).map(|n| story.write(0, &format!("big/f{n}"))).collect();
+    story.rest();
+    // Not sent yet when the folder is unticked.
+    let fresh = story.write(1, "big/fresh");
+    let changed = story.write(1, "big/f0");
+    story.skip(1, "big", true);
+    story.rest();
+    assert_eq!(story.status(1).asked, None);
+    assert_eq!(story.disk(1), ["other"]);
+    assert!(story.is_on_server(fresh) && story.is_on_server(changed));
+    assert!(old[1..].iter().all(|one| story.is_on_server(*one)));
+    story.skip(1, "big", false);
+    story.rest();
+    assert_eq!(story.disk(1), story.server());
+}

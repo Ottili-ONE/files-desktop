@@ -13,6 +13,29 @@ pub fn open_path(path: &Path) {
     let _ = Command::new("explorer").arg(path).spawn();
 }
 
+/// Open the file manager with this file or folder selected ("show in folder").
+pub fn reveal(path: &Path) {
+    #[cfg(target_os = "macos")]
+    { if path.exists() { let _ = Command::new("open").arg("-R").arg(path).spawn(); return; } }
+    #[cfg(target_os = "windows")]
+    { if path.exists() { let mut arg = std::ffi::OsString::from("/select,"); arg.push(path); let _ = Command::new("explorer").arg(arg).spawn(); return; } }
+    #[cfg(target_os = "linux")]
+    {
+        if path.exists() {
+            // The file managers of Linux answer to one name for this. Without one, the folder is opened.
+            let uri = format!("array:string:file://{}", crate::shell::percent_encode_path(&path.to_string_lossy()));
+            let shown = Command::new("dbus-send").args(["--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems"])
+                .arg(uri).arg("string:").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+            if shown.is_ok_and(|s| s.success()) { return; }
+        }
+    }
+    let mut at = path.parent();
+    while let Some(dir) = at {
+        if dir.is_dir() { open_file(dir); return; }
+        at = dir.parent();
+    }
+}
+
 /// Open a log or data file with whatever the system uses for it.
 pub fn open_file(path: &Path) {
     #[cfg(target_os = "linux")]

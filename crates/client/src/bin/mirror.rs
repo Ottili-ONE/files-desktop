@@ -12,7 +12,7 @@ fn main() {
     let once = args.iter().any(|a| a == "--once").then(|| std::time::Duration::from_secs(std::env::var("OTTILI_FILES_LIMIT").ok().and_then(|s| s.parse().ok()).unwrap_or(600)));
     let options = Options {
         server, folder: folder.into(), state: state.into(), device, token: std::env::var("OTTILI_FILES_TOKEN").unwrap_or_default(),
-        conflict_word: "conflict copy".into(), excluded_spaces: std::env::var("OTTILI_FILES_SKIP").map(|s| s.split(',').map(str::to_string).collect()).unwrap_or_default(),
+        conflict_word: "conflict copy".into(), excluded: std::env::var("OTTILI_FILES_SKIP").map(|s| s.split(',').map(str::to_string).collect()).unwrap_or_default(), hidden: vec![],
         space_names: Default::default(), upload_limit_kbps: 0, download_limit_kbps: 0,
     };
     let mut mirror = match Mirror::open(options) { Ok(mirror) => mirror, Err(e) => { eprintln!("{e}"); std::process::exit(1); } };
